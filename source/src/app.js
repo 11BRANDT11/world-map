@@ -227,7 +227,9 @@ async function run(c) {
 }
 const state = () => ({ ...Object.fromEntries(Object.entries(look()).map(([k, v]) => [k, +v.toFixed(5)])), tilt: Math.round(camera.pitch / RAD + 90), turn: Math.round(camera.heading / RAD), safe, key: !!key, layers: { ...L }, loading: globe.tilesLoaded ? 0 : 1, buildings: [...built.values()].filter(v => v && v !== 'busy').length });
 window.worldmap = { run, state };
-let told = ''; function tell() { const w = where, s = `#${w.lat.toFixed(5)},${w.lng.toFixed(5)},${w.km.toFixed(w.km < 10 ? 2 : 0)},${Math.round(camera.pitch / RAD + 90)},${Math.round(camera.heading / RAD)}`; $('scale').textContent = w.km < 1 ? `${num(w.km * 1000)} m away` : `${w.km < 10 ? w.km.toFixed(1) : num(w.km)} km away`; if (s !== told) { told = s; history.replaceState(null, '', s); } }
+// names may draw over the ground only as far as you can really see, so distant countries don't show through it
+let nameReach = 0; function reach(km) { const d = km < 250 ? 3e4 : Math.min(5e6, 2 ** Math.ceil(Math.log2(km * 2500))); if (d === nameReach || !names?.length) return; nameReach = d; for (let i = 0; i < names.length; i++) names.get(i).disableDepthTestDistance = d; }
+let told = ''; function tell() { reach(where.km); const w = where, s = `#${w.lat.toFixed(5)},${w.lng.toFixed(5)},${w.km.toFixed(w.km < 10 ? 2 : 0)},${Math.round(camera.pitch / RAD + 90)},${Math.round(camera.heading / RAD)}`; $('scale').textContent = w.km < 1 ? `${num(w.km * 1000)} m away` : `${w.km < 10 ? w.km.toFixed(1) : num(w.km)} km away`; if (s !== told) { told = s; history.replaceState(null, '', s); } }
 
 /* ---------- 11 buttons ---------- */
 for (const k in NAMES) { const b = el('button', '', NAMES[k]); b.type = 'button'; b.dataset.k = k; b.onclick = () => setLayers({ [k]: !L[k] }); $('layers').append(b); } marks();
