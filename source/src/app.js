@@ -11,8 +11,8 @@ const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
 /* ---------- 1 settings ---------- */
 const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* private window */ } } };
 let key = store.get('ion') || '', safe = !key || store.get('safe') !== '0';
-const L = { photo: true, streets: true, buildings: true, places: true, google: false };
-const NAMES = { photo: 'Photo', streets: 'Streets', buildings: '3D buildings', places: 'City names', google: 'Google 3D cities' };
+const L = { photo: true, streets: true, buildings: true, places: true, sights: true, google: false };
+const NAMES = { photo: 'Photo', streets: 'Streets', buildings: '3D buildings', places: 'City names', sights: 'Landmarks', google: 'Google 3D cities' };
 
 /* ---------- 2 viewer ---------- */
 C.Ion.defaultAccessToken = key || '';
@@ -79,23 +79,6 @@ const mvt = async (z, x, y) => {
 };
 const ROAD = { motorway: [3.4, '#ffb36b', 5], trunk: [3, '#ffc98a', 6], primary: [2.6, '#ffe2b0', 8], secondary: [2.1, '#fff3da', 10], tertiary: [1.8, '#ffffff', 12], minor: [1.3, '#ffffff', 13], service: [.8, '#ffffff', 15], rail: [.9, '#b9a9c9', 12], path: [.6, '#d8f0c0', 16] };
 const eachLine = (f, k, go) => { for (const l of f.loadGeometry()) if (l.length > 1) go(l.map(p => [p.x * k, p.y * k])); };
-const placed = new Map();
-function roadNames(t, k, z, id) { // one layout for each big tile and zoom, so a name that crosses small tiles lines up
-  const have = placed.get(id); if (have) return have; const out = [], ly = t.layers.transportation_name, g = new OffscreenCanvas(1, 1).getContext('2d'); if (!ly) return out;
-  const all = []; for (let i = 0; i < ly.length; i++) { const f = ly.feature(i), n = f.properties['name:en'] || f.properties['name:latin'] || f.properties.name, r = ROAD[f.properties.class]; if (n && r && z >= Math.max(13, r[2])) all.push([r[0], n, f]); }
-  all.sort((a, b) => b[0] - a[0]); g.font = '600 12px "Alegreya Sans",sans-serif'; const boxes = [], last = {};
-  for (const [, n, f] of all) eachLine(f, k, l => {
-    const w = g.measureText(n).width + 8; let len = 0; const cum = [0]; for (let i = 1; i < l.length; i++) cum.push(len += Math.hypot(l[i][0] - l[i - 1][0], l[i][1] - l[i - 1][1])); if (len < w) return;
-    for (let at = Math.min(len / 2, 160); at < len - w / 2 + 1; at += 420) {
-      const P = d => { let i = 1; while (i < cum.length - 1 && cum[i] < d) i++; const u = (d - cum[i - 1]) / (cum[i] - cum[i - 1] || 1); return [l[i - 1][0] + (l[i][0] - l[i - 1][0]) * u, l[i - 1][1] + (l[i][1] - l[i - 1][1]) * u]; };
-      const a = P(Math.max(0, at - w / 2)), b = P(Math.min(len, at + w / 2)), m = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2]; if (Math.hypot(b[0] - a[0], b[1] - a[1]) < w * .93) continue;
-      if ((last[n] || []).some(q => Math.hypot(q[0] - m[0], q[1] - m[1]) < 300)) continue; let r = Math.atan2(b[1] - a[1], b[0] - a[0]); if (r > Math.PI / 2) r -= Math.PI; else if (r < -Math.PI / 2) r += Math.PI;
-      const hw = Math.abs(Math.cos(r)) * w / 2 + 8, hh = Math.abs(Math.sin(r)) * w / 2 + 8; if (boxes.some(q => Math.abs(q[0] - m[0]) < q[2] + hw && Math.abs(q[1] - m[1]) < q[3] + hh)) continue;
-      boxes.push([m[0], m[1], hw, hh]); (last[n] ||= []).push(m); out.push([n, m[0], m[1], r, w]);
-    }
-  });
-  placed.set(id, out); if (placed.size > 90) placed.delete(placed.keys().next().value); return out;
-}
 const PX = 512;
 const streets = {
   tileWidth: PX, tileHeight: PX, maximumLevel: 19, minimumLevel: 0, tilingScheme: new C.WebMercatorTilingScheme(), rectangle: new C.WebMercatorTilingScheme().rectangle, tileDiscardPolicy: undefined, errorEvent: new C.Event(), hasAlphaChannel: true, proxy: undefined, ready: true,
@@ -110,10 +93,41 @@ async function drawStreets(x, y, z) {
   const draw = (f, w, col) => { g.beginPath(); eachLine(f, k, l => { let a = 1e9, b = 1e9, d = -1e9, e = -1e9; for (const p of l) { if (p[0] < a) a = p[0]; if (p[0] > d) d = p[0]; if (p[1] < b) b = p[1]; if (p[1] > e) e = p[1]; } if (d < ox - 20 || a > ox + PX + 20 || e < oy - 20 || b > oy + PX + 20) return; l.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](p[0], p[1])); }); g.lineWidth = w; g.strokeStyle = col; g.stroke(); };
   const bd = t.layers.boundary; if (bd) for (let i = 0; i < bd.length; i++) { const f = bd.feature(i), p = f.properties; if (p.maritime || p.admin_level > (z < 5 ? 2 : z < 9 ? 4 : 6)) continue; draw(f, p.admin_level === 2 ? 2.6 : p.admin_level === 4 ? 1.7 : 1.1, p.admin_level === 2 ? 'rgba(255,236,205,.95)' : p.admin_level === 4 ? 'rgba(255,226,176,.75)' : 'rgba(191,230,255,.6)'); }
   const ro = t.layers.transportation; if (ro && z >= 6) { const l = []; for (let i = 0; i < ro.length; i++) { const f = ro.feature(i), r = ROAD[f.properties.class]; if (r && z >= r[2]) l.push([r, f]); } l.sort((a, b) => a[0][0] - b[0][0]); g.globalAlpha = z > 15 ? .5 : .75; for (const [r, f] of l) draw(f, r[0] * clamp(near ** .35, .5, 1.7), r[1]); g.globalAlpha = 1; }
-  if (z >= 15) { g.font = '600 12px "Alegreya Sans",sans-serif'; g.textAlign = 'center'; g.textBaseline = 'middle'; g.lineWidth = 3.4; g.strokeStyle = 'rgba(16,10,18,.9)'; g.fillStyle = '#fff'; const q = z >= 16 ? 1.7 : 1.45;
-    for (const [w, a, b, r, l] of roadNames(t, k / q, z, `${z}/${X}/${Y}`)) { if (a * q < ox - l * q || a * q > ox + PX + l * q || b * q < oy - l * q || b * q > oy + PX + l * q) continue; g.save(); g.translate(a * q, b * q); g.rotate(r); g.scale(q, q); g.strokeText(w, 0, 0); g.fillText(w, 0, 0); g.restore(); } }
   return c;
 }
+
+/* ---------- 5b street names: drawn flat on the screen along each street, so they are never cut off or doubled ---------- */
+const signs = new Map(), signBoard = document.createElement('canvas'), pen = signBoard.getContext('2d'), SIGN = '600 14px "Alegreya Sans",sans-serif', widths = new Map(), REACH = [45, 110, 240, 480]; signBoard.id = 'signs'; $('globe').append(signBoard);
+const OLD = /\b(KV ?\d+|QV ?\d+|tombs?|pyramids?|temple|shrine|cathedral|basilica|sphinx|obelisk)\b/i, LANDMARK = new Set(['attraction', 'ruins', 'monument', 'castle', 'museum', 'archaeological_site', 'temple']);
+async function addSigns(id, X, Y) {
+  signs.set(id, []); try {
+    const t = await mvt(14, X, Y), ly = t.layers.transportation_name, out = []; if (!ly) return; const [la, lo] = unmerc(X + .5, Y + .5, 14), a = await heights(14, X, Y).catch(() => null), off = viewer.terrainProvider !== freeGround && a ? (await heightAt(la, lo)) - Math.max(0, sampleH(a, .5, .5)) : 0, unit = 40075016 * Math.cos(la * RAD) / 2 ** 14 / 4096; // meters in one step of the tile's own grid
+    const spot = p => { const [b, c] = unmerc(X + p[0] / 4096, Y + p[1] / 4096, 14); return C.Cartesian3.fromDegrees(c, b, (a ? Math.max(0, sampleH(a, clamp(p[0] / 4096, 0, 1), clamp(p[1] / 4096, 0, 1))) : 0) + off + 1); };
+    for (let i = 0; i < ly.length; i++) { const f = ly.feature(i), q = f.properties, n = q['name:en'] || q['name:latin'] || q.name, r = ROAD[q.class]; if (!n || !r) continue;
+      eachLine(f, 1, l => { const cum = [0]; for (let j = 1; j < l.length; j++) cum.push(cum[j - 1] + Math.hypot(l[j][0] - l[j - 1][0], l[j][1] - l[j - 1][1]) * unit); const len = cum[cum.length - 1]; if (len < 40) return;
+        const at = d => { let j = 1; while (j < cum.length - 1 && cum[j] < d) j++; const u = (d - cum[j - 1]) / (cum[j] - cum[j - 1] || 1); return [l[j - 1][0] + (l[j][0] - l[j - 1][0]) * u, l[j - 1][1] + (l[j][1] - l[j - 1][1]) * u]; };
+        const many = Math.max(1, Math.round(len / 230)); for (let m = 0; m < many; m++) { const d = (m + .5) * len / many, c = at(d); if (c[0] < 0 || c[1] < 0 || c[0] >= 4096 || c[1] >= 4096) continue; const ends = [];
+          for (const h of REACH) { const e = Math.min(h, d, len - d), x = at(d - e), y = at(d + e); if (Math.hypot(y[0] - x[0], y[1] - x[1]) * unit < 1.9 * e) break; ends.push([spot(x), spot(y)]); if (e < h) break; } if (ends.length) out.push({ n, r: r[0], c: spot(c), ends, on: false }); } }); }
+    const poi = t.layers.poi; for (let i = 0; poi && i < poi.length; i++) { const f = poi.feature(i), q = f.properties, n = q['name:en'] || q['name:latin'] || q.name, g = f.loadGeometry()[0][0]; if (!n || n.length > 44 || !(LANDMARK.has(q.subclass) || OLD.test(n) && /cemetery|grave|worship|christian|buddhist|hindu|muslim|jewish|tomb|artwork/.test(q.class + ' ' + q.subclass)) || g.x < 0 || g.y < 0 || g.x >= 4096 || g.y >= 4096) continue; out.push({ n, r: q.subclass === 'attraction' ? 3 : 2, c: spot([g.x, g.y]), mark: true, on: false }); }
+    if (signs.has(id)) { signs.set(id, out); redraw(); }
+  } catch (e) { console.warn('street names', e); signs.delete(id); }
+}
+function pickSigns(w) {
+  if (!L.streets && !L.sights || w.km > 9) return; const h = camera.positionCartographic, want = new Map(), add = (lat, lng, R) => { const [x, y] = merc(lat, lng, 14); for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) want.set(`${(x | 0) + i}/${(y | 0) + j}`, [(x | 0) + i, (y | 0) + j]); }; add(w.lat, w.lng, 1); add(h.latitude / RAD, h.longitude / RAD, 0);
+  for (const k of signs.keys()) if (!want.has(k)) signs.delete(k); for (const [k, [x, y]] of want) if (!signs.has(k)) addSigns(k, x, y);
+}
+const winA = new C.Cartesian2(), winB = new C.Cartesian2(), winC = new C.Cartesian2(); let signsShown = false;
+scene.postRender.addEventListener(() => {
+  const W = scene.canvas.clientWidth, H = scene.canvas.clientHeight, f = Math.min(devicePixelRatio, 2), show = (L.streets || L.sights) && where.km < 9 && !googleOn() && signs.size; if (!show && !signsShown) return; signsShown = !!show;
+  if (signBoard.width !== Math.round(W * f) || signBoard.height !== Math.round(H * f)) { signBoard.width = Math.round(W * f); signBoard.height = Math.round(H * f); } pen.setTransform(f, 0, 0, f, 0, 0); pen.clearRect(0, 0, W, H); if (!show) return;
+  const eye = camera.positionWC, dir = camera.directionWC, far = (where.km * 2600 + 350) ** 2, least = where.km < 1.7 ? 0 : where.km < 4 ? 1.8 : 2.6, seen = [], P = C.SceneTransforms.worldToWindowCoordinates; pen.font = SIGN; pen.textAlign = 'center'; pen.textBaseline = 'middle'; pen.lineJoin = 'round'; pen.lineWidth = 3.6; pen.strokeStyle = 'rgba(16,10,18,.88)';
+  for (const l of signs.values()) for (const s of l) { if (s.mark ? !L.sights || where.km > 3 : !L.streets || s.r < least) continue; const x = s.c.x - eye.x, y = s.c.y - eye.y, z = s.c.z - eye.z, d = x * x + y * y + z * z; if (d > far || x * dir.x + y * dir.y + z * dir.z < 0) { s.on = false; continue; } const p = P(scene, s.c, winC); if (!p || p.x < 0 || p.y < 0 || p.x > W || p.y > H) { s.on = false; continue; }
+    let w = widths.get(s.n); if (!w) widths.set(s.n, w = pen.measureText(s.n).width + 8); let r = s.mark ? 0 : null; if (!s.mark) for (const e of s.ends) { const a = P(scene, e[0], winA), b = P(scene, e[1], winB); if (a && b && Math.hypot(b.x - a.x, b.y - a.y) >= w) { r = Math.atan2(b.y - a.y, b.x - a.x); break; } } if (r === null) { s.on = false; continue; }
+    if (r > Math.PI / 2) r -= Math.PI; else if (r < -Math.PI / 2) r += Math.PI; seen.push([s, p.x, p.y, r, w, s.r + (s.on ? 5 : 0) - Math.sqrt(d / far)]); }
+  seen.sort((a, b) => b[5] - a[5]); const boxes = [], last = new Map(); let n = 0;
+  for (const [s, x, y, r, w] of seen) { s.on = false; if (n > 70) continue; const hw = Math.abs(Math.cos(r)) * w / 2 + Math.abs(Math.sin(r)) * 9 + 6, hh = Math.abs(Math.sin(r)) * w / 2 + Math.abs(Math.cos(r)) * 9 + 5; if (boxes.some(q => Math.abs(q[0] - x) < q[2] + hw && Math.abs(q[1] - y) < q[3] + hh)) continue; const mates = last.get(s.n); if (mates?.some(q => Math.hypot(q[0] - x, q[1] - y) < 340)) continue;
+    s.on = true; n++; boxes.push([x, y, hw, hh]); if (mates) mates.push([x, y]); else last.set(s.n, [[x, y]]); pen.save(); pen.translate(x, y); if (s.mark) { pen.beginPath(); pen.arc(0, 0, 3.2, 0, 7); pen.stroke(); pen.fillStyle = '#ff8a6b'; pen.fill(); pen.translate(0, -13); } pen.rotate(r); pen.strokeText(s.n, 0, 0); pen.fillStyle = s.mark ? '#ffd0c2' : s.r >= 2.6 ? '#ffe2b0' : '#fff'; pen.fillText(s.n, 0, 0); pen.restore(); }
+});
 
 /* ---------- 6 buildings: real footprints and heights from OpenStreetMap ---------- */
 const built = new Map();
@@ -142,7 +156,7 @@ function look() { // the spot in the middle of the view and how far away it is
   if (p) { const q = C.Cartographic.fromCartesian(p); where = { lat: q.latitude / RAD, lng: q.longitude / RAD, km: C.Cartesian3.distance(camera.positionWC, p) / 1000 }; } else where = { lat: c.latitude / RAD, lng: c.longitude / RAD, km: c.height / 1000 }; return where;
 }
 function pickBuildings() {
-  const w = look(); pickScans(w); const h = camera.positionCartographic, up = h.height - Math.max(0, globe.getHeight(h) || 0); if (!L.buildings || googleOn() || up > 7000 || w.km > 14) { if (up > 20000) for (const [k, p] of built) { if (p && p !== 'busy') scene.primitives.remove(p); built.delete(k); } return; }
+  const w = look(); pickScans(w); pickSigns(w); const h = camera.positionCartographic, up = h.height - Math.max(0, globe.getHeight(h) || 0); if (!L.buildings || googleOn() || up > 7000 || w.km > 14) { if (up > 20000) for (const [k, p] of built) { if (p && p !== 'busy') scene.primitives.remove(p); built.delete(k); } return; }
   const want = new Map(), add = (lat, lng, R) => { const [x, y] = merc(lat, lng, 14); for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) want.set(`${(x | 0) + i}/${(y | 0) + j}`, [(x | 0) + i, (y | 0) + j, Math.hypot(i, j)]); }; add(w.lat, w.lng, 1); add(h.latitude / RAD, h.longitude / RAD, 0);
   for (const [k, p] of built) if (!want.has(k) && built.size > 16 && p !== 'busy') { if (p) scene.primitives.remove(p); built.delete(k); }
   let n = [...built.values()].filter(v => v === 'busy').length; for (const [k, [x, y]] of [...want].sort((a, b) => a[1][2] - b[1][2])) if (!built.has(k) && n++ < 2) addBuildings(k, x, y);
@@ -155,11 +169,11 @@ async function sources() {
   const me = ++setupId, il = viewer.imageryLayers, ion = key && !safe; il.removeAll(); for (const s of scans) s.on = false; dropBuildings(); $('safe').setAttribute('aria-pressed', safe); $('mode').textContent = safe ? 'Free-to-use pictures only. Leave the credits at the bottom showing in your video.' : 'Sharpest pictures. For looking and learning, not for videos.';
   viewer.terrainProvider = freeGround;
   let photo = null; if (ion) try { photo = [await C.IonImageryProvider.fromAssetId(2)]; } catch (e) { say('Cesium did not accept the key, or its photo is not available. Showing the free photos.'); console.warn(e); }
-  if (me !== setupId) return; for (const p of photo || [sentinel(), usgs()]) { const l = il.addImageryProvider(p); l.show = L.photo; if (!photo && p.url?.includes('eox')) { l.brightness = .82; l.contrast = 1.08; l.saturation = .8; } } layerS = il.addImageryProvider(streets); layerS.show = L.streets;
-  if (ion) try { const t = await C.createWorldTerrainAsync({ requestVertexNormals: true }); if (me === setupId) { viewer.terrainProvider = t; dropBuildings(); } } catch (e) { console.warn(e); }
+  if (me !== setupId) return; for (const p of photo || [sentinel(), usgs()]) { const l = il.addImageryProvider(p); l.show = L.photo; if (!photo && p.url?.includes('eox')) { l.brightness = .82; l.contrast = 1.08; l.saturation = .8; worldPhoto = l; tint(where.km); } } layerS = il.addImageryProvider(streets); layerS.show = L.streets;
+  if (ion) try { const t = await C.createWorldTerrainAsync({ requestVertexNormals: true }); if (me === setupId) { viewer.terrainProvider = t; dropBuildings(); signs.clear(); } } catch (e) { console.warn(e); }
   await showGoogle(); redraw();
 }
-let layerS;
+let layerS, worldPhoto; const tint = km => { if (!worldPhoto) return; const f = clamp((km - 60) / 500, 0, 1); worldPhoto.saturation = .8 - .2 * f; worldPhoto.hue = -.13 * f; worldPhoto.brightness = .82 - .06 * f; }; // the world photo turns yellow-green from far away
 async function showGoogle() {
   const on = !!(key && !safe && L.google); if (on && !google && !gBusy) { gBusy = true; try { google = scene.primitives.add(await C.createGooglePhotorealistic3DTileset({ onlyUsingWithGoogleGeocoder: true }, { showCreditsOnScreen: true })); } catch (e) { say('Google 3D is not available with this key.'); console.warn(e); L.google = false; } gBusy = false; }
   if (google) google.show = googleOn(); globe.show = !googleOn(); for (const p of built.values()) if (p && p !== 'busy') p.show = L.buildings && !googleOn(); marks(); redraw();
@@ -185,8 +199,10 @@ const zoomBy = f => { const w = look(); stopOrbit(); const h = camera.positionCa
 
 /* ---------- 9 places, numbers and cards ---------- */
 const D = {}; let names;
-const ALIAS = { usa: 'united states', us: 'united states', america: 'united states', uk: 'united kingdom', england: 'united kingdom', pyramids: 'giza', nile: 'egypt', everest: 'mount everest' };
+const ALIAS = { usa: 'united states', us: 'united states', america: 'united states', uk: 'united kingdom', england: 'united kingdom', pyramids: 'giza', nile: 'egypt', everest: 'mount everest', karnak: 'luxor', sphinx: 'giza', 'great pyramid': 'giza', 'step pyramid': 'saqqara', tutankhamun: 'valley of the kings', 'king tut': 'valley of the kings', 'angkor wat': 'angkor', 'rapa nui': 'easter island', nemrut: 'mount nemrut', 'temple of isis': 'philae', 'temple of hathor': 'dendera', oracle: 'delphi', acropolis: 'athens', colosseum: 'rome', 'eiffel tower': 'paris' };
 const SPOTS = { giza: [29.9773, 31.1325, 1.7, 62, 40, 'The pyramids of Giza'], luxor: [25.7188, 32.6573, 1.4, 60, 20, 'Karnak, Luxor'], stonehenge: [51.1789, -1.8262, .5, 55, 0, 'Stonehenge'], 'gobekli tepe': [37.2231, 38.9225, .7, 50, 0, 'Göbekli Tepe'], teotihuacan: [19.6925, -98.8438, 1.8, 60, 15, 'Teotihuacan'], 'machu picchu': [-13.1631, -72.545, 1.3, 62, 330, 'Machu Picchu'], angkor: [13.4125, 103.867, 1.8, 55, 90, 'Angkor Wat'], 'grand canyon': [36.09, -112.11, 14, 68, 0, 'Grand Canyon'], paris: [48.8584, 2.2945, 1.6, 62, 130, 'Paris'], rome: [41.8902, 12.4922, 1.2, 60, 300, 'Rome'], 'new york': [40.7484, -73.9857, 2.6, 65, 30, 'New York'], jerusalem: [31.778, 35.2354, 1.2, 60, 0, 'Jerusalem'], athens: [37.9715, 23.7257, 1, 62, 30, 'Athens'] };
+const CITIES = ['paris', 'rome', 'new york', 'jerusalem', 'athens', 'grand canyon']; // the rest of the list is ancient sites
+Object.assign(SPOTS, { "abu simbel": [22.3372, 31.6258, 0.7, 58, 310, "Abu Simbel"], "valley of the kings": [25.7402, 32.6014, 1.6, 60, 0, "Valley of the Kings"], dendera: [26.142, 32.6702, 0.8, 55, 0, "Dendera, temple of Hathor"], abydos: [26.1848, 31.919, 0.8, 55, 0, "Abydos, temple of Seti"], edfu: [24.9778, 32.8734, 0.6, 55, 0, "Edfu, temple of Horus"], philae: [24.025, 32.8845, 0.7, 55, 0, "Philae, temple of Isis"], saqqara: [29.8713, 31.2165, 1.2, 60, 0, "Saqqara, the step pyramid"], petra: [30.3285, 35.4444, 1.8, 62, 0, "Petra"], delphi: [38.4824, 22.501, 0.9, 62, 0, "Delphi"], eleusis: [38.0411, 23.5385, 0.6, 55, 0, "Eleusis"], knossos: [35.298, 25.1631, 0.6, 55, 0, "Knossos"], ephesus: [37.9395, 27.341, 1.2, 60, 120, "Ephesus"], "mount nemrut": [37.9807, 38.7408, 1.6, 66, 0, "Mount Nemrut"], derinkuyu: [38.3735, 34.7351, 0.7, 50, 0, "Derinkuyu, the underground city"], baalbek: [34.0069, 36.2039, 0.7, 55, 0, "Baalbek"], babylon: [32.5363, 44.4209, 1.8, 55, 0, "Babylon"], ur: [30.9627, 46.1031, 0.8, 55, 0, "Ur, the great ziggurat"], persepolis: [29.9352, 52.8916, 0.9, 60, 60, "Persepolis"], pompeii: [40.7497, 14.4869, 1.5, 60, 340, "Pompeii"], ggantija: [36.0472, 14.269, 0.5, 50, 0, "Ġgantija temples, Malta"], newgrange: [53.6947, -6.4755, 0.6, 58, 330, "Newgrange"], avebury: [51.4286, -1.8543, 1, 52, 0, "Avebury stone circle"], "chichen itza": [20.6843, -88.5678, 1, 58, 0, "Chichén Itzá"], tikal: [17.2221, -89.6237, 1.2, 60, 0, "Tikal"], palenque: [17.484, -92.0463, 0.9, 60, 180, "Palenque"], tiwanaku: [-16.5546, -68.6735, 1.2, 55, 0, "Tiwanaku"], sacsayhuaman: [-13.5098, -71.9817, 1, 60, 180, "Sacsayhuamán"], "easter island": [-27.1258, -109.2769, 1.5, 62, 0, "Easter Island, Ahu Tongariki"], cahokia: [38.6605, -90.0621, 1.2, 58, 0, "Cahokia Mounds"], "serpent mound": [39.0253, -83.4303, 0.5, 45, 0, "Serpent Mound"], borobudur: [-7.6079, 110.2038, 0.9, 58, 0, "Borobudur"], "mohenjo daro": [27.3294, 68.1386, 1.2, 55, 0, "Mohenjo-daro"], lalibela: [12.0319, 39.0411, 0.7, 55, 0, "Lalibela"], "great zimbabwe": [-20.2674, 30.9338, 1, 55, 0, "Great Zimbabwe"] });
 const STATES = {}; let usIdx = null;
 async function loadPlaces() {
   const [c, n, ci, cams, st, pk] = await Promise.all([json('countries.json'), json('nations.json'), json('cities.json'), json('cams.json'), json('us-states.json'), json('peaks.json')]); scans = await json('scans.json').catch(() => []); const EASY = { 'Russian Federation': 'Russia', 'Dem. Rep. Korea': 'North Korea', 'Republic of Korea': 'South Korea', 'Lao PDR': 'Laos' };
@@ -196,15 +212,17 @@ async function loadPlaces() {
   $('cams').append(new Option('Pick a camera', '')); cams.forEach((a, i) => $('cams').append(new Option(a[0], i)));
 }
 const loadUS = () => usIdx ||= json('us-index.json').then(l => l.map(a => ({ name: a[0], st: a[1], lat: a[2], lng: a[3], pop: a[4], county: !!a[5], k: plain(a[0]) }))).catch(e => { usIdx = null; throw e; });
+let towns = null; const loadTowns = () => towns ||= json('world-towns.json').then(o => { const nm = new Intl.DisplayNames('en', { type: 'region' }), l = []; for (const cc in o) { const c = nm.of(cc) || cc, ck = plain(c); for (const t of o[cc].split(';')) { const [n, la, lo, p] = t.split('|'); l.push([plain(n), n, +la, +lo, +p, c, ck, cc.toLowerCase()]); } } return l; }).catch(e => { towns = null; throw e; });
 async function find(q) {
   let n = plain(q); n = ALIAS[n] || n; if (!n) return null; if (n === 'world') return { lat: 20, lng: 10, km: 19000, name: 'World' };
-  const sp = SPOTS[n]; if (sp) return { lat: sp[0], lng: sp[1], km: sp[2], tilt: sp[3], turn: sp[4], name: sp[5], city: D.cities.find(c => plain(c.name) === n) };
+  const sp = SPOTS[n]; if (sp) return { lat: sp[0], lng: sp[1], km: sp[2], tilt: sp[3], turn: sp[4], name: sp[5], city: D.cities.find(c => c.now && plain(c.name) === n) };
   const hit = (l, f) => l.find(a => plain(f(a)) === n), co = hit(D.countries, a => a.name); if (co) return { lat: co.lat, lng: co.lng, km: clamp((co.span || 1) * 160, 40, 9000), name: co.name, country: co };
   const us = await loadUS().catch(() => []); const parts = q.split(','), st = parts[1] && Object.entries(STATES).find(([, s]) => plain(s[1]) === plain(parts[1]) || plain(s[2] || '') === plain(parts[1])), nn = plain(parts[0]);
   const s = Object.entries(STATES).find(([, a]) => plain(a[1]) === n); if (s && n !== 'georgia') return { lat: s[1][3], lng: s[1][4], km: s[1][5], name: s[1][1] };
-  const big = !st && hit(D.cities, a => a.name); if (big && big.now[10] > 1.5e6) return { lat: big.lat, lng: big.lng, km: 9, name: big.name, city: big };
-  const all = us.filter(a => a.k === nn && (!st || a.st === st[0])), p = all.find(a => a.st === '48' && !st) || all[0]; if (p) return { lat: p.lat, lng: p.lng, km: p.county ? 70 : clamp(Math.sqrt(p.pop) / 25, 2.5, 25), name: p.name, us: p };
-  if (big) return { lat: big.lat, lng: big.lng, km: 9, name: big.name, city: big }; const pk = hit(D.peaks, a => a.name); if (pk) return { lat: pk.lat, lng: pk.lng, km: 14, tilt: 68, name: pk.name, note: num(pk.elev) + ' m high' };
+  const big = !st && hit(D.cities.filter(a => a.now), a => a.name); if (big && big.now[10] > 1.5e6) return { lat: big.lat, lng: big.lng, km: 9, name: big.name, city: big };
+  const all = us.filter(a => a.k === nn && (!st || a.st === st[0])), p = all.find(a => a.st === '48' && !st) || all[0], land = parts[1] && plain(parts[1]), abroad = st ? null : (await loadTowns().catch(() => [])).reduce((m, t) => t[0] === nn && (!land || t[6] === land || t[7] === land) && t[4] > (m?.[4] || 0) ? t : m, null);
+  if (abroad && (land || !p || abroad[4] > 1e5 && abroad[4] > 3 * p.pop)) return { lat: abroad[2], lng: abroad[3], km: clamp(Math.sqrt(abroad[4]) / 25, 1.8, 12), name: abroad[1], note: `${short(abroad[4])} people`, small: abroad[5] + '. GeoNames.' }; if (p && !land || p && st) return { lat: p.lat, lng: p.lng, km: p.county ? 70 : clamp(Math.sqrt(p.pop) / 25, 2.5, 25), name: p.name, us: p };
+  if (big) return { lat: big.lat, lng: big.lng, km: 9, name: big.name, city: big }; const any = !st && !land && hit(D.cities, a => a.name); if (any) return { lat: any.lat, lng: any.lng, km: 9, name: any.name, note: any.pop ? short(any.pop) + ' people' : any.country || '', small: any.pop ? any.country : '' }; const pk = hit(D.peaks, a => a.name); if (pk) return { lat: pk.lat, lng: pk.lng, km: 14, tilt: 68, name: pk.name, note: num(pk.elev) + ' m high' };
   if (key) try { const g = new C.IonGeocoderService({ scene }), r = await g.geocode(q, C.GeocodeType.SEARCH); if (r[0]) { const d = r[0].destination, w = d instanceof C.Rectangle, c = w ? C.Rectangle.center(d) : C.Cartographic.fromCartesian(d); return { lat: c.latitude / RAD, lng: c.longitude / RAD, km: w ? clamp(Math.max(C.Rectangle.computeHeight(d), .6 * C.Rectangle.computeWidth(d)) * 6371 * 1.5, .35, 9000) : .6, name: r[0].displayName }; } } catch (e) { console.warn(e); }
   return null;
 }
@@ -212,7 +230,7 @@ const MORE = [['earn', 'Income per person', v => '$' + num(v)], ['life', 'Life e
 function cardFor(t, big, note, extra = []) { const c = $('card'), x = el('button', '', 'Close'); x.id = 'close'; x.onclick = () => { c.hidden = true; }; c.replaceChildren(x, el('h2', '', t)); if (big) c.append(el('div', 'big', big)); if (note) c.append(el('p', 'note', note)); c.append(...extra); c.hidden = false; c.scrollTop = 0; }
 function show(f) {
   if (f.country) { const c = f.country, o = D.nat[c.name] || {}, w = D.nat.World, fx = el('div', 'facts'); for (const [k, t, s] of MORE) if (o[k]) { const d = el('div'); d.append(el('b', '', s(o[k][0])), t, el('em', '', 'World ' + s(w[k][0]))); fx.append(d); } cardFor(c.name, c.pop && short(c.pop), c.pop ? `people in ${c.year}, about ${num(c.pop / c.area)} per square km` : '', [fx, el('p', 'note', 'World Bank, newest year for each.')]); }
-  else if (f.us) cardFor(f.us.name, short(f.us.pop), `people in 2025, ${STATES[f.us.st]?.[1] || ''}. US Census Bureau.`); else if (f.city) cardFor(f.name, short(f.city.now[10]), 'people within 40 km of the center in 2025. European Commission GHS-POP estimate.'); else if (f.note) cardFor(f.name, f.note, '');
+  else if (f.us) cardFor(f.us.name, short(f.us.pop), `people in 2025, ${STATES[f.us.st]?.[1] || ''}. US Census Bureau.`); else if (f.city) cardFor(f.name, short(f.city.now[10]), 'people within 40 km of the center in 2025. European Commission GHS-POP estimate.'); else if (f.note) cardFor(f.name, f.note, f.small || '');
 }
 function showCam(i) { const a = D.cams[i]; if (!a) return; fly({ lat: a[1], lng: a[2], km: 3 }); const l = el('a', 'watch', 'Watch on the owner\'s site'); l.href = a[4]; l.target = '_blank'; l.rel = 'noopener'; cardFor(a[0], null, `${a[3]}. ${a[5]}`, [l]); }
 
@@ -229,7 +247,7 @@ const state = () => ({ ...Object.fromEntries(Object.entries(look()).map(([k, v])
 window.worldmap = { run, state };
 // names may draw over the ground only as far as you can really see, so distant countries don't show through it
 let nameReach = 0; function reach(km) { const d = km < 250 ? 3e4 : Math.min(5e6, 2 ** Math.ceil(Math.log2(km * 2500))); if (d === nameReach || !names?.length) return; nameReach = d; for (let i = 0; i < names.length; i++) names.get(i).disableDepthTestDistance = d; }
-let told = ''; function tell() { reach(where.km); const w = where, s = `#${w.lat.toFixed(5)},${w.lng.toFixed(5)},${w.km.toFixed(w.km < 10 ? 2 : 0)},${Math.round(camera.pitch / RAD + 90)},${Math.round(camera.heading / RAD)}`; $('scale').textContent = w.km < 1 ? `${num(w.km * 1000)} m away` : `${w.km < 10 ? w.km.toFixed(1) : num(w.km)} km away`; if (s !== told) { told = s; history.replaceState(null, '', s); } }
+let told = ''; function tell() { reach(where.km); tint(where.km); const w = where, s = `#${w.lat.toFixed(5)},${w.lng.toFixed(5)},${w.km.toFixed(w.km < 10 ? 2 : 0)},${Math.round(camera.pitch / RAD + 90)},${Math.round(camera.heading / RAD)}`; $('scale').textContent = w.km < 1 ? `${num(w.km * 1000)} m away` : `${w.km < 10 ? w.km.toFixed(1) : num(w.km)} km away`; if (s !== told) { told = s; history.replaceState(null, '', s); } }
 
 /* ---------- 11 buttons ---------- */
 for (const k in NAMES) { const b = el('button', '', NAMES[k]); b.type = 'button'; b.dataset.k = k; b.onclick = () => setLayers({ [k]: !L[k] }); $('layers').append(b); } marks();
@@ -237,7 +255,7 @@ $('ask').onsubmit = e => { e.preventDefault(); const q = $('q').value.trim(); if
 $('safe').onclick = () => run({ safe: !safe }); $('in').onclick = () => zoomBy(.5); $('out').onclick = () => zoomBy(2); $('orbit').onclick = () => orbit ? stopOrbit() : startOrbit(); $('clean').onclick = () => { const on = document.body.classList.toggle('clean'); $('clean').textContent = on ? 'Show panels' : 'Hide panels'; };
 $('tilt').onclick = () => { const w = look(), t = camera.pitch / RAD + 90; fly({ ...w, tilt: t < 20 ? 45 : t < 55 ? 68 : 0, turn: camera.heading / RAD, secs: 1.2 }); }; $('north').onclick = () => { const w = look(); fly({ ...w, tilt: camera.pitch / RAD + 90, turn: 0, secs: 1 }); };
 $('more').onclick = () => { const s = $('side').classList.toggle('shut'); $('more').setAttribute('aria-expanded', !s); }; $('cams').onchange = e => { if (e.target.value !== '') showCam(+e.target.value); e.target.value = ''; };
-for (const [k, s] of Object.entries(SPOTS)) $('spots').append(new Option(s[5], k)); $('spots').onchange = e => { if (e.target.value) run({ go: e.target.value }); e.target.value = ''; };
+{ const a = el('optgroup'), b = el('optgroup'); a.label = 'Ancient sites'; b.label = 'Cities and nature'; for (const [k, s] of Object.entries(SPOTS).sort((x, y) => x[1][5].localeCompare(y[1][5]))) (CITIES.includes(k) ? b : a).append(new Option(s[5], k)); $('spots').append(a, b); } $('spots').onchange = e => { if (e.target.value) run({ go: e.target.value }); e.target.value = ''; };
 const keyed = () => { $('keystate').textContent = key ? 'Your Cesium key is saved in this browser only.' : 'Optional. A free Cesium key adds sharper photos worldwide and Google 3D cities.'; $('forget').hidden = !key; }; keyed();
 $('keyform').onsubmit = e => { e.preventDefault(); const v = $('key').value.trim(); if (!v) return; key = v; store.set('ion', v); $('key').value = ''; C.Ion.defaultAccessToken = v; safe = false; store.set('safe', '0'); keyed(); sources(); }; $('forget').onclick = () => { key = ''; store.set('ion', null); C.Ion.defaultAccessToken = ''; safe = true; L.google = false; if (google) { scene.primitives.remove(google); google = null; } keyed(); sources(); };
 new C.ScreenSpaceEventHandler(scene.canvas).setInputAction(() => stopOrbit(), C.ScreenSpaceEventType.LEFT_DOWN); scene.canvas.addEventListener('wheel', stopOrbit, { passive: true }); scene.canvas.addEventListener('pointerdown', () => { touring++; });
