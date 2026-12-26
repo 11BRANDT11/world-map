@@ -108,7 +108,7 @@ async function addSigns(id, X, Y) {
         const at = d => { let j = 1; while (j < cum.length - 1 && cum[j] < d) j++; const u = (d - cum[j - 1]) / (cum[j] - cum[j - 1] || 1); return [l[j - 1][0] + (l[j][0] - l[j - 1][0]) * u, l[j - 1][1] + (l[j][1] - l[j - 1][1]) * u]; };
         const many = Math.max(1, Math.round(len / 230)); for (let m = 0; m < many; m++) { const d = (m + .5) * len / many, c = at(d); if (c[0] < 0 || c[1] < 0 || c[0] >= 4096 || c[1] >= 4096) continue; const ends = [];
           for (const h of REACH) { const e = Math.min(h, d, len - d), x = at(d - e), y = at(d + e); if (Math.hypot(y[0] - x[0], y[1] - x[1]) * unit < 1.9 * e) break; ends.push([spot(x), spot(y)]); if (e < h) break; } if (ends.length) out.push({ n, r: r[0], c: spot(c), ends, on: false }); } }); }
-    const poi = t.layers.poi; for (let i = 0; poi && i < poi.length; i++) { const f = poi.feature(i), q = f.properties, n = q['name:en'] || q['name:latin'] || q.name, g = f.loadGeometry()[0][0]; if (!n || n.length > 44 || !(LANDMARK.has(q.subclass) || OLD.test(n) && /cemetery|grave|worship|christian|buddhist|hindu|muslim|jewish|tomb|artwork/.test(q.class + ' ' + q.subclass)) || g.x < 0 || g.y < 0 || g.x >= 4096 || g.y >= 4096) continue; out.push({ n, r: q.subclass === 'attraction' ? 3 : 2, c: spot([g.x, g.y]), mark: true, on: false }); }
+    const poi = t.layers.poi; for (let i = 0; poi && i < poi.length; i++) { const f = poi.feature(i), q = f.properties, n = q['name:en'] || q['name:latin'] || q.name, g = f.loadGeometry()[0][0]; if (!n || n.length > 44 || !(LANDMARK.has(q.subclass) || OLD.test(n) && /cemetery|grave|worship|christian|buddhist|hindu|muslim|jewish|tomb|artwork/.test(q.class + ' ' + q.subclass)) || g.x < 0 || g.y < 0 || g.x >= 4096 || g.y >= 4096) continue; out.push({ n, r: (q.subclass === 'attraction' ? 3 : 2.4) + 2 / (q.rank || 50), c: spot([g.x, g.y]), mark: true, on: false }); }
     if (signs.has(id)) { signs.set(id, out); redraw(); }
   } catch (e) { console.warn('street names', e); signs.delete(id); }
 }
@@ -173,7 +173,7 @@ async function sources() {
   if (ion) try { const t = await C.createWorldTerrainAsync({ requestVertexNormals: true }); if (me === setupId) { viewer.terrainProvider = t; dropBuildings(); signs.clear(); } } catch (e) { console.warn(e); }
   await showGoogle(); redraw();
 }
-let layerS, worldPhoto; const tint = km => { if (!worldPhoto) return; const f = clamp((km - 60) / 500, 0, 1); worldPhoto.saturation = .8 - .2 * f; worldPhoto.hue = -.13 * f; worldPhoto.brightness = .82 - .06 * f; }; // the world photo turns yellow-green from far away
+let layerS, worldPhoto; const tint = km => { if (!worldPhoto) return; const f = clamp(.6 + (km - 60) / 1200, .6, 1); worldPhoto.saturation = .8 - .2 * f; worldPhoto.hue = -.13 * f; worldPhoto.brightness = .82 - .06 * f; }; // the world photo turns yellow-green over deserts
 async function showGoogle() {
   const on = !!(key && !safe && L.google); if (on && !google && !gBusy) { gBusy = true; try { google = scene.primitives.add(await C.createGooglePhotorealistic3DTileset({ onlyUsingWithGoogleGeocoder: true }, { showCreditsOnScreen: true })); } catch (e) { say('Google 3D is not available with this key.'); console.warn(e); L.google = false; } gBusy = false; }
   if (google) google.show = googleOn(); globe.show = !googleOn(); for (const p of built.values()) if (p && p !== 'busy') p.show = L.buildings && !googleOn(); marks(); redraw();
@@ -239,7 +239,7 @@ let sayT; function say(t, s = 7) { $('say').textContent = t; $('say').hidden = !
 async function run(c) {
   if (typeof c === 'string') c = { go: c }; const me = c.inTour ? touring : ++touring; if (c.steps) { for (const s of c.steps) { if (me !== touring) return 'stopped'; await run({ ...s, inTour: 1 }); await new Promise(r => setTimeout(r, (s.wait ?? 5) * 1000)); } return 'tour done'; }
   if (c.safe !== undefined && !!c.safe !== safe) { if (!c.safe && !key) say('The sharper pictures need your free Cesium key. Paste it under Settings.'); else { safe = !!c.safe; store.set('safe', safe ? '1' : '0'); await sources(); } }
-  if (c.layers) setLayers(c.layers); if (c.clean !== undefined) document.body.classList.toggle('clean', !!c.clean); if (c.hide) $('card').hidden = true; if (c.say) say(c.say, c.sayFor); let f = null;
+  if (c.layers) setLayers(c.layers); if (c.clean !== undefined) { document.body.classList.toggle('clean', !!c.clean); $('clean').textContent = c.clean ? 'Show panels' : 'Hide panels'; } if (c.hide) $('card').hidden = true; if (c.say) say(c.say, c.sayFor); let f = null;
   if (c.go) { f = await find(c.go); if (!f) { say(`I could not find "${c.go}".`); return 'not found'; } if (c.show !== false) show(f); } if (c.lat != null || f) await fly({ ...f, ...Object.fromEntries(['lat', 'lng', 'km', 'tilt', 'turn', 'secs'].filter(k => Number.isFinite(c[k])).map(k => [k, c[k]])) }); else if (c.km || c.tilt != null || c.turn != null) { const w = look(); await fly({ lat: w.lat, lng: w.lng, km: c.km ?? w.km, tilt: c.tilt ?? camera.pitch / RAD + 90, turn: c.turn ?? camera.heading / RAD, secs: c.secs }); }
   if (c.orbit === true) startOrbit(); else if (c.orbit === false) stopOrbit(); return state();
 }
