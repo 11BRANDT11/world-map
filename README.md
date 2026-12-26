@@ -1,0 +1,18 @@
+# World map
+
+A 3D globe you can zoom from space down to street level, with street names, 3D buildings, population numbers and ancient sites.
+
+## Where the data comes from
+
+- Globe: [CesiumJS](https://cesium.com/platform/cesiumjs/) (Apache 2.0)
+- Streets, borders and buildings: [OpenFreeMap](https://openfreemap.org), [OpenMapTiles](https://openmaptiles.org), data from [OpenStreetMap](https://www.openstreetmap.org/copyright)
+- World photo: [Sentinel-2 cloudless 2016 by EOX](https://s2maps.eu) (contains modified Copernicus Sentinel data 2016)
+- US photos: U.S. Geological Survey
+- Site photos: modified Copernicus Sentinel-2 data
+- Heights: [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/)
+- Numbers: World Bank, European Commission GHS-POP, US Census Bureau
+
+## Changing it
+
+The page's code is `source/src/app.js`. In `source`, run `npm install`, then
+`npx esbuild src/app.js --bundle --minify --outfile=../app.js`.

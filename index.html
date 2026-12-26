@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Street-level world map</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Alegreya+Sans:wght@400;500;600;700&family=Marcellus&display=swap">
+<link rel="stylesheet" href="cesium/Widgets/CesiumWidget/CesiumWidget.css">
+<link rel="stylesheet" href="cesium/Widgets/Viewer/Viewer.css">
+<style>
+:root{color-scheme:dark;--bg:#0d0a10;--panel:#1b1520;--line:#3a2f40;--ink:#f7ecdc;--soft:#c3b3b0;--hot:#ff7d5c;--sea:#2f7f93}
+*{box-sizing:border-box;min-width:0}
+html,body{height:100%}
+body{margin:0;background:var(--bg);color:var(--ink);font:17px/1.4 "Alegreya Sans",system-ui,sans-serif;overflow:hidden}
+h1,h2{font-family:Marcellus,Georgia,serif;font-weight:400;line-height:1.05;margin:0}
+h1{font-size:32px}h2{font-size:28px}h3{font-size:16px;font-weight:700;margin:16px 0 6px}
+p{margin:0}
+button,input,select{font:inherit;color:inherit}
+button,select{min-height:44px;border:1px solid var(--line);background:#261d2b;border-radius:8px;padding:0 12px;cursor:pointer}
+button:hover{border-color:var(--soft)}
+button[aria-pressed=true]{background:var(--ink);color:#1b1520;border-color:var(--ink);font-weight:700}
+:focus-visible{outline:2px solid var(--hot);outline-offset:2px}
+.panel{position:fixed;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:16px;overflow:auto;overscroll-behavior:contain}
+#side{left:14px;top:14px;width:324px;max-height:calc(100% - 28px)}
+#bar{left:352px;right:14px;bottom:14px;padding:8px 14px;display:grid;grid-template-columns:104px minmax(0,2fr) minmax(0,1fr);gap:16px;align-items:center}#bar .s{margin:0}#bar button{padding:0 6px}
+#legend{left:352px;bottom:102px;width:300px;padding:10px 12px;font-size:15px}#legend>span{color:var(--soft);margin-left:6px}.ramp{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:2px;margin-top:6px;font-size:12px}.ramp i{display:block;height:12px;border-radius:2px;margin-bottom:2px}.facts em{display:block;font-style:normal;font-size:13px;opacity:.85}
+#card{right:14px;top:14px;width:310px;max-height:calc(100% - 210px)}
+#ask{display:flex;gap:6px;margin-top:12px}
+#ask input{flex:1;min-height:44px;font-size:16px;background:#0f0b13;border:1px solid var(--line);border-radius:8px;padding:0 10px}
+#ask button{padding:0 12px}#go{background:var(--hot);color:#23100a;border-color:var(--hot);font-weight:700}
+#mic.on{background:var(--hot);color:#23100a}
+#answer{margin-top:10px;white-space:pre-wrap;max-height:30vh;overflow:auto}
+#answer:empty{display:none}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.three{grid-template-columns:repeat(3,minmax(0,1fr))}.three button{padding:4px 2px!important}.grid button{padding:4px 8px;line-height:1.15}
+label.s{display:block;margin-top:10px}label.s span{display:flex;justify-content:space-between;gap:8px}label.s b{font-weight:500;color:var(--soft);text-align:right}
+input[type=range]{width:100%;height:30px;accent-color:var(--hot);margin:0}
+select{width:100%}
+.note{color:var(--soft);font-size:15px;margin-top:8px}
+#tools{position:fixed;right:14px;bottom:102px;display:flex;gap:6px;flex-wrap:wrap;justify-content:flex-end;max-width:calc(100% - 28px)}
+#tools button{min-width:44px;background:var(--panel)}
+#say{position:fixed;left:50%;bottom:160px;transform:translateX(-50%);background:var(--ink);color:#1b1520;border-radius:10px;padding:10px 16px;max-width:min(560px,86vw);font-size:19px;text-align:center}
+#date{position:fixed;right:14px;bottom:154px;font-size:15px;color:var(--ink);background:#0d0a10cc;border-radius:6px;padding:3px 10px;max-width:min(560px,60vw);text-align:right;pointer-events:none}
+#when{position:fixed;left:50%;top:14px;transform:translateX(-50%);text-align:center;pointer-events:none;text-shadow:0 0 6px #000,0 1px 3px #000}#when b{display:block;font:400 52px/1 Marcellus,Georgia,serif}#when span{font-size:18px}
+#names{position:fixed;inset:0;pointer-events:none;overflow:hidden}
+#names span{position:absolute;left:0;top:0;white-space:nowrap;text-shadow:0 0 3px #000,0 0 6px #000,0 1px 2px #000;font-weight:500;font-size:15px;will-change:transform}
+#names .c{font-family:Marcellus,Georgia,serif;font-size:17px}#names .s{color:#ffe2b0;font-size:14px;letter-spacing:.06em;opacity:.9}#names .u{color:#bfe6ff;font-size:13px}#names .cam{color:#9fe8d4;font-size:14px}.watch{display:grid;place-content:center;min-height:44px;margin-top:12px;border-radius:8px;background:var(--hot);color:#23100a;font-weight:700;text-decoration:none}#names .p{color:#ffe0a8}#names .pin{color:#fff;font-weight:700;font-size:17px;border-left:2px solid var(--hot);padding-left:6px}
+.big{font-size:32px;font-family:Marcellus,Georgia,serif;line-height:1.1;margin-top:8px}
+.row{display:grid;grid-template-columns:112px minmax(0,1fr) 52px;gap:8px;align-items:center;font-size:15px;margin:3px 0}
+.row i{display:block;height:12px;background:var(--hot);border-radius:2px;min-width:1px}.row b{font-weight:500;text-align:right}
+.facts{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px;margin-top:10px}.facts b{display:block;font-size:20px;font-weight:700}.facts div{font-size:15px;color:var(--soft)}.facts b{color:var(--ink)}
+svg{display:block;width:100%;height:110px}
+#close{float:right;margin:-6px -6px 0 8px;min-width:44px}
+#load{position:fixed;inset:0;display:grid;place-content:center;gap:12px;text-align:center;padding:24px;background:var(--bg)}
+#load div{width:min(320px,80vw);height:8px;background:#2a2130;border-radius:4px;overflow:hidden}#load i{display:block;height:100%;width:0;background:var(--hot)}
+#more{display:none}
+[hidden]{display:none!important}
+body.clean #legend,body.clean #bar,body.clean #side,body.clean #card,body.clean #tools button:not(#clean){display:none}
+body.clean #tools{opacity:.35}
+@media(max-width:760px){
+ #side{left:0;right:0;bottom:0;top:auto;width:auto;max-height:62%;border-radius:14px 14px 0 0;padding:12px 14px}
+ #side h1{display:none}#side.shut .body{display:none}#ask{margin-top:0}#more{display:block;width:100%;margin-top:8px}
+ #bar{position:static;border:0;padding:0;margin-top:8px;background:none;grid-template-columns:88px minmax(0,1fr) minmax(0,1fr);gap:10px;overflow:visible}#bar .s{font-size:15px}
+ #legend{left:10px;right:auto;bottom:auto;top:104px;width:min(300px,calc(100% - 20px))}#card:not([hidden])~#legend{display:none}
+ #tools{bottom:auto;top:10px;right:10px;left:10px}#card{top:64px;left:10px;right:10px;width:auto;max-height:44%}
+ #when{top:112px}#when b{font-size:38px}#card:not([hidden])~#when{display:none}#say{bottom:auto;top:66px}#north,#orbit{display:none}#card:not([hidden])~#date{display:none}#date{bottom:auto;top:66px;max-width:90vw}
+}
+
+#globe{position:fixed;inset:0}#globe .cesium-viewer,#globe .cesium-viewer-cesiumWidgetContainer,#globe .cesium-widget,#globe canvas{width:100%;height:100%}.cesium-viewer-bottom{display:none}
+#credits{position:fixed;left:352px;right:14px;bottom:8px;font-size:13px;text-shadow:0 0 3px #000,0 0 5px #000;color:#fff}#credits a{color:#fff}#credits .cesium-credit-expand-link{color:#fff}
+#tools{bottom:64px}#say{bottom:124px}#side{max-height:calc(100% - 28px)}#scale{position:fixed;right:14px;bottom:116px;background:#0d0a10cc;border-radius:6px;padding:3px 10px;font-size:15px}#busy{position:fixed;left:352px;bottom:64px;background:#0d0a10cc;border-radius:6px;padding:3px 10px;font-size:15px}
+#safe{width:100%}#keyform{display:flex;gap:6px}#keyform input{flex:1;min-height:44px;font-size:16px;background:#0f0b13;border:1px solid var(--line);border-radius:8px;padding:0 10px}summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:700}
+#card{max-height:calc(100% - 190px)}body.clean #scale,body.clean #busy{display:none}body.clean #credits{left:14px}
+@media(max-width:760px){#credits{left:10px;right:10px;bottom:132px;font-size:12px}#scale{bottom:auto;top:66px;right:10px}#busy{left:10px;top:66px;bottom:auto}#tools{bottom:auto}#say{top:104px;bottom:auto}body.clean #credits{bottom:8px}#card:not([hidden])~#scale,#card:not([hidden])~#busy{display:none}}
+</style>
+</head>
+<body>
+<div id="globe"></div>
+<section class="panel shut" id="side" aria-label="Map controls">
+ <h1>Street-level world</h1>
+ <form id="ask"><input id="q" aria-label="Name a place" placeholder="Name a place" autocomplete="off"><button id="go">Go</button></form>
+ <button id="more" type="button" aria-expanded="false" aria-controls="body">Layers and places</button>
+ <div class="body" id="body">
+  <h3>Pictures</h3><button type="button" id="safe">Safe for videos</button><p class="note" id="mode"></p>
+  <h3>Layers</h3><div class="grid" id="layers"></div>
+  <label class="s" for="spots"><span>Places to explore</span></label><select id="spots"><option value="">Pick a place</option></select>
+  <label class="s" for="cams"><span>Public cameras</span></label><select id="cams"></select>
+  <details><summary>Settings</summary><p class="note" id="keystate" style="margin-top:0"></p><form id="keyform" style="margin-top:8px"><input id="key" type="password" aria-label="Cesium key" placeholder="Cesium key" autocomplete="off"><button>Save</button></form><button type="button" id="forget" style="margin-top:6px" hidden>Remove the key</button></details>
+  <details class="note"><summary>Where this comes from</summary><p>Photos: Sentinel-2 cloudless 2016 by EOX (10 m per dot, CC BY 4.0) and the U.S. Geological Survey (public domain). Streets, borders and buildings: OpenStreetMap through OpenFreeMap. Many building heights are guesses where nobody has mapped them. Heights: Terrain Tiles on AWS. Numbers: World Bank, US Census Bureau, European Commission GHS-POP. Globe: CesiumJS. With a key: photos, ground and 3D cities from Cesium ion and Google.</p></details>
+ </div>
+</section>
+<section class="panel" id="card" hidden aria-live="polite"></section>
+<div id="scale"></div><div id="busy" hidden>Loading detail</div>
+<div id="tools"><button type="button" id="in" aria-label="Zoom in">+</button><button type="button" id="out" aria-label="Zoom out">−</button><button type="button" id="tilt">Tilt</button><button type="button" id="north">North up</button><button type="button" id="orbit" aria-pressed="false">Circle around</button><button type="button" id="clean">Hide panels</button></div>
+<div id="credits"></div><div id="say" role="status" hidden></div>
+<div id="load"><h1>Street-level world</h1><p>Loading the globe</p></div>
+<script>window.CESIUM_BASE_URL='cesium/'</script>
+<script src="cesium/Cesium.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
