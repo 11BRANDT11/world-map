@@ -5,6 +5,7 @@ import { C, $, RAD, KM, el, num, short, plain, json, clamp, mix, phone } from '.
 import { D, US, WR, opts, time, inYear, Y0, Y1, NOW, MEASURE, NATION, ECON, loadEcon, traders, shades, legend, loadUS as loadCensus, loadState, loadWR, loadCells, peopleNear, showCountry, showCity, showUS, showRef, showRegion, showTown, begin, closeCard, cardOpen, refreshCard, tapped, rank, regionAt } from './facts.js';
 import { Beams, beamLook } from './beams.js';
 import { reliefLayer, loadRelief, baseHeight, glowLayer, nightLayer, paintLayer, cityLimits, markLayer, ringAround } from './overlays.js';
+import { TOUR } from './tour.js';
 import { names, buildNames, addCounties, addTowns, wantsTowns, pickNames, drawNames } from './names.js';
 
 /* ---------- 1 settings ---------- */
@@ -341,7 +342,7 @@ let sayT; function say(t, s = 7) { $('say').textContent = t; $('say').hidden = !
 const fin = (v, a, b) => Number.isFinite(+v) && v !== null && v !== '' ? clamp(+v, a, b) : undefined;
 const setClean = on => { document.body.classList.toggle('clean', on); $('clean').textContent = on ? 'Show panels' : 'Hide panels'; };
 async function run(c) { // every way of moving the map ends here
-  if (typeof c === 'string') c = { go: c }; const me = c.inTour ? touring : ++touring; if (c.steps) { for (const s of c.steps) { if (me !== touring) return 'stopped'; await run({ ...s, inTour: 1 }); await new Promise(r => setTimeout(r, (s.wait ?? 5) * 1000)); } return 'tour done'; }
+  if (typeof c === 'string') c = { go: c }; if (c.tour !== undefined) { if (c.tour === false) endTour(); else await tourStop(Number.isFinite(+c.tour) && c.tour !== true ? +c.tour - 1 : 0); return state(); } const me = c.inTour ? touring : ++touring; if (c.steps) { for (const s of c.steps) { if (me !== touring) return 'stopped'; await run({ ...s, inTour: 1 }); await new Promise(r => setTimeout(r, (s.wait ?? 5) * 1000)); } return 'tour done'; }
   let extra = {}; if (c.reset) { closeCard(); trader = null; ring = null; pins = []; flagged = null; setPins(); setSea(0); setMountains(1); setTall(1); playYears(null); setYear(NOW); setColor(''); setLayers(START); c = { lat: 20, lng: 10, km: 19000, tilt: 0, turn: 0, ...c }; }
   if (c.safe !== undefined && !!c.safe !== safe) { if (!c.safe && !key) say('The sharper pictures need your free Cesium key. Paste it under Settings.'); else { safe = !!c.safe; store.set('safe', safe ? '1' : '0'); await sources(); } }
   if (c.layers) setLayers(c.layers); if (c.only) setLayers({ height: false, lights: false, people: false, density: false, ...Object.fromEntries([].concat(c.only).map(k => [k, true])) }); if (c.sea != null) setSea(fin(c.sea, -130, 70) ?? 0); if (c.mountains != null) setMountains(fin(c.mountains, 0, 10) ?? 1); if (fin(c.towers, .2, 4) != null) setTall(fin(c.towers, .2, 4));
@@ -355,7 +356,7 @@ async function run(c) { // every way of moving the map ends here
   if (c.lat != null || f) await fly({ ...f, ...Object.fromEntries(['lat', 'lng', 'km', 'tilt', 'turn', 'secs'].filter(k => Number.isFinite(c[k])).map(k => [k, c[k]])) }); else if (c.km || c.tilt != null || c.turn != null) { const w = look(); await fly({ lat: w.lat, lng: w.lng, km: c.km ?? w.km, tilt: c.tilt ?? camera.pitch / RAD + 90, turn: c.turn ?? camera.heading / RAD, secs: c.secs }); }
   if (c.orbit === true) startOrbit(); else if (c.orbit === false) stopOrbit(); return { ...state(), ...extra };
 }
-const state = () => ({ ...Object.fromEntries(Object.entries(look()).map(([k, v]) => [k, +v.toFixed(5)])), tilt: Math.round(camera.pitch / RAD + 90), turn: Math.round(camera.heading / RAD), year: Math.round(time.year), color, sea, mountains, towers: tall, card: cardOpen(), safe, key: !!key, layers: { ...L }, loading: globe.tilesLoaded ? 0 : 1, buildings: [...built.values()].filter(v => v && v !== 'busy').length });
+const state = () => ({ ...Object.fromEntries(Object.entries(look()).map(([k, v]) => [k, +v.toFixed(5)])), tilt: Math.round(camera.pitch / RAD + 90), turn: Math.round(camera.heading / RAD), year: Math.round(time.year), color, sea, mountains, towers: tall, card: cardOpen(), tour: stopAt + 1, safe, key: !!key, layers: { ...L }, loading: globe.tilesLoaded ? 0 : 1, buildings: [...built.values()].filter(v => v && v !== 'busy').length });
 window.worldmap = { run, state, ask: q => ask(q) };
 let told = ''; function tell() { tint(where.km); const w = where, s = `#${w.lat.toFixed(5)},${w.lng.toFixed(5)},${w.km.toFixed(w.km < 10 ? 2 : 0)},${Math.round(camera.pitch / RAD + 90)},${Math.round(camera.heading / RAD)}`; $('scale').textContent = w.km < 1 ? `${num(w.km * 1000)} m away` : `${w.km < 10 ? w.km.toFixed(1) : num(w.km)} km away`; if (s !== told) { told = s; history.replaceState(null, '', s); } }
 
@@ -375,6 +376,16 @@ function drawTrade() {
 }
 opts.trade = c => { trader = c; if (L.trade) loadEcon().then(drawTrade).catch(() => 0); };
 opts.lines = c => run({ trade: c.name });
+
+/* ---------- 10c the guided tour: one stop at a time, Next and Back ---------- */
+let stopAt = -1, before = null;
+async function tourStop(i) {
+  i = clamp(i, 0, TOUR.length - 1); const s = TOUR[i], b = $('tour'); before ||= { ...L }; stopAt = i; document.body.classList.add('touring'); $('answer').textContent = ''; say('');
+  $('tourn').textContent = `Stop ${i + 1} of ${TOUR.length}`; $('tourt').textContent = s.title; $('tourx').textContent = s.text; $('toura').textContent = s.ask; $('tourback').disabled = i === 0; $('tournext').textContent = i === TOUR.length - 1 ? 'Finish' : 'Next';
+  $('tours').replaceChildren(...(s.src || []).map(([t, u]) => { const a = el('a', '', t); a.href = u; a.target = '_blank'; a.rel = 'noopener'; return a; })); b.hidden = false; b.scrollTop = 0; await run({ ...s.map, km: s.map.km * (!narrow.matches || s.map.km < 100 ? 1 : s.map.km > 10000 ? .8 : 1.25), secs: innerWidth && matchMedia('(prefers-reduced-motion:reduce)').matches ? 0 : 3.5 });
+}
+function endTour() { if (stopAt < 0) return; stopAt = -1; $('tour').hidden = true; document.body.classList.remove('touring'); const was = before; before = null; run({ clear: true, color: '', sea: 0, mountains: 1, layers: was }); }
+$('tournext').onclick = () => stopAt === TOUR.length - 1 ? endTour() : tourStop(stopAt + 1); $('tourback').onclick = () => tourStop(stopAt - 1); $('tourend').onclick = endTour;
 
 /* ---------- 10b plain questions in the search box, answered from the map's own numbers ---------- */
 const WORDS = [['trade lines?|trade routes?', 'trade'], ['people|population|crowds?|towers?', 'people'], ['density|glow', 'density'], ['heights?|elevation|topography', 'height'], ['city lights|lights|night', 'lights'], ['photos?|satellite', 'photo'], ['streets?|roads?', 'streets'], ['buildings?', 'buildings'], ['landmarks?', 'sights'], ['cameras?', 'cams'], ['charts?', 'charts'], ['lines|borders', 'lines'], ['names|labels', 'names'], ['counties|county lines', 'counties'], ['city limits', 'cityborders'], ['peaks?', 'peaknames']];
@@ -407,7 +418,7 @@ const state50 = n => { const s = Object.values(STATES).find(s => has(n, plain(s[
 async function ask(text) {
   const mine = ++asked;
   const A = $('answer'), n = plain(text), y = +(/\b(19[789]\d|20[0-3]\d)\b/.exec(n)?.[1] || 0), tell = t => { A.textContent = t; }, state = Object.entries(STATES).find(([, s]) => has(n, plain(s[1]))); tell('');
-  if (/^(start over|reset|whole world)$/.test(n)) return run({ reset: true }); if (/^(stop|pause)\b/.test(n)) { playYears(null); stopOrbit(); touring++; return; } if (/\bplay\b.*\byears?\b|\bover time\b|\bthrough the years\b/.test(n)) return run({ play: { from: Y0, to: NOW, secs: 12 } });
+  if (/^(start over|reset|whole world)$/.test(n)) return run({ reset: true }); if (/\btour\b/.test(n)) return /\b(stop|end|close|quit)\b/.test(n) ? endTour() : tourStop(0); if (/^(stop|pause)\b/.test(n)) { playYears(null); stopOrbit(); touring++; return; } if (/\bplay\b.*\byears?\b|\bover time\b|\bthrough the years\b/.test(n)) return run({ play: { from: Y0, to: NOW, secs: 12 } });
   const topic = TOPICS.find(([w]) => has(n, w))?.[1], many = /\b(top|most|least|rank|biggest|largest|highest|lowest|longest|poorest|richest|oldest|youngest|which|where)\b/.test(n) && /\b(countr(y|ies)|count(y|ies)|cit(y|ies)|towns?|places?|econom(y|ies)|exporters?|importers?|arm(y|ies)|militar(y|ies))\b/.test(n);
   if (await askTrade(n, text, tell, () => mine === asked)) return;
   if (many && topic === 'kind') return paintWorld('kind');
@@ -433,7 +444,7 @@ $('together').onclick = () => setLayers({ people: true, split: false }); $('apar
 $('ex').oninput = e => setMountains(+e.target.value); $('sea').oninput = e => setSea(+e.target.value); $('tall').oninput = e => setTall(+e.target.value); $('year').oninput = e => { const y = +e.target.value; playYears(null); if (!L.people) setLayers({ people: true }); setYear(y); }; $('play').onclick = () => playYears(playing ? null : { from: Y0, to: NOW, secs: 12 }); setMountains(1); setSea(0); setTall(1); setYear(NOW);
 $('paint').append(new Option('Nothing', '')); for (const [t, o, q] of [['Whole world, by region', MEASURE, m => m.world], ['Every country, economy and trade', ECON, () => 1], ['Every country, daily life', NATION, () => 1], ['US cities and counties', MEASURE, m => !m.world]]) { const g = el('optgroup'); g.label = t; for (const k in o) if (q(o[k])) g.append(new Option(o[k].t, k)); $('paint').append(g); }
 $('paint').onchange = e => { setColor(e.target.value); const w = where; if (color && !shades(color).world && !(w.km < 6400 && w.lng < -60 && w.lng > -170 && w.lat > 15)) run({ go: 'Texas' }); };
-button('views', 'Egypt and the Nile', () => run({ go: 'Egypt', layers: { people: true, split: true }, km: 1500, tilt: 42 })); button('views', 'Texas', () => run({ go: 'Texas', layers: { people: true } })); button('views', 'Georgetown', () => run({ go: 'Georgetown, Texas' })); button('views', 'Pyramids of Giza', () => run({ go: 'Giza' }));
+button('views', 'Take the tour', () => { $('side').classList.toggle('shut', narrow.matches); tourStop(0); }).className = 'first'; button('views', 'Egypt and the Nile', () => run({ go: 'Egypt', layers: { people: true, split: true }, km: 1500, tilt: 42 })); button('views', 'Texas', () => run({ go: 'Texas', layers: { people: true } })); button('views', 'Georgetown', () => run({ go: 'Georgetown, Texas' })); button('views', 'Pyramids of Giza', () => run({ go: 'Giza' }));
 button('views', 'Himalaya', () => run({ go: 'Himalaya', hide: true, layers: { height: true, people: false }, mountains: 2 })); button('views', 'Half of humanity', () => { run({ clear: true, year: 2025, lat: 29, lng: 101, km: 15000, tilt: 0, circle: { lat: 29, lng: 101, km: 3417 }, layers: { people: true } }); say('About half of everyone alive lives inside this circle, 3,400 km from the middle to the edge.', 10); });
 button('views', 'Ice age coasts', () => { run({ hide: true, sea: -120, lat: 53, lng: 2, km: 2600, tilt: 20, layers: { height: true, people: false } }); say('Sea 120 m lower. Britain is joined to Europe by land now under the North Sea.', 10); }); button('views', 'Whole world, start over', () => run({ reset: true }));
 const narrow = matchMedia('(max-width:760px)'), putBar = () => { if (narrow.matches) $('side').insertBefore($('bar'), $('more')); else $('side').after($('bar')); }; narrow.onchange = putBar; putBar(); new ResizeObserver(() => { $('credits').style.bottom = narrow.matches ? $('side').offsetHeight + 6 + 'px' : ''; }).observe($('side')); // the credits sit just above the panel on a phone
