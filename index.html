@@ -75,7 +75,7 @@ body.clean #tools{opacity:.35}
 #bar{bottom:58px}#tools{bottom:146px}#say{bottom:206px}#legend{bottom:146px}#side{max-height:calc(100% - 28px)}#scale{position:fixed;right:14px;bottom:198px;background:#0d0a10cc;border-radius:6px;padding:3px 10px;font-size:15px}#busy{position:fixed;left:352px;top:14px;background:#0d0a10cc;border-radius:6px;padding:3px 10px;font-size:15px}
 #safe{width:100%}#keyform{display:flex;gap:6px}#keyform input{flex:1;min-height:44px;font-size:16px;background:#0f0b13;border:1px solid var(--line);border-radius:8px;padding:0 10px}summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:700}
 #card{max-height:calc(100% - 262px)}body.clean #tools{bottom:46px}body.clean #scale,body.clean #busy{display:none}body.clean #credits{left:14px}
-@media(max-width:760px){#credits{left:10px;max-width:calc(100% - 20px);bottom:190px;font-size:12px}#card{max-height:37%}#legend{bottom:auto}body.clean #tools{bottom:auto}#answer{max-height:17vh}#scale{bottom:auto;top:66px;right:10px}#busy{left:10px;top:66px;bottom:auto}#tools{bottom:auto}#say{top:104px;bottom:auto}body.clean #credits{bottom:8px}#card:not([hidden])~#scale,#card:not([hidden])~#busy{display:none}}
+@media(max-width:760px){#gmaps span{display:none}#credits{left:10px;max-width:calc(100% - 20px);bottom:190px;font-size:12px}#card{max-height:37%}#legend{bottom:auto}body.clean #tools{bottom:auto}#answer{max-height:17vh}#scale{bottom:auto;top:66px;right:10px}#busy{left:10px;top:66px;bottom:auto}#tools{bottom:auto}#say{top:104px;bottom:auto}body.clean #credits{bottom:8px}#card:not([hidden])~#scale,#card:not([hidden])~#busy{display:none}}
 </style>
 </head>
 <body>
@@ -112,7 +112,7 @@ body.clean #tools{opacity:.35}
 </div>
 <div class="panel" id="legend" hidden></div><div class="panel" id="tradekey" hidden><b></b><span><i style="background:#ffb64f"></i><em></em></span><span><i style="background:#5fe3d0"></i><em></em></span></div><div id="when" hidden></div>
 <div id="scale"></div><div id="busy" hidden>Loading detail</div>
-<div id="tools"><button type="button" id="in" aria-label="Zoom in">+</button><button type="button" id="out" aria-label="Zoom out">−</button><button type="button" id="tilt">Tilt</button><button type="button" id="north">North up</button><button type="button" id="orbit" aria-pressed="false">Circle around</button><button type="button" id="clean">Hide panels</button></div>
+<div id="tools"><button type="button" id="in" aria-label="Zoom in">+</button><button type="button" id="out" aria-label="Zoom out">−</button><button type="button" id="tilt">Tilt</button><button type="button" id="north">North up</button><button type="button" id="orbit" aria-pressed="false">Circle around</button><button type="button" id="gmaps" aria-label="Show this spot in Google Maps" title="Show this spot in Google Maps">Google<span> Maps</span></button><button type="button" id="clean">Hide panels</button></div>
 <div id="credits"></div><div id="say" role="status" hidden></div>
 <div id="load"><h1>Street-level world</h1><p>Loading the globe</p></div>
 <script>window.CESIUM_BASE_URL='cesium/'</script>
