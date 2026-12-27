@@ -254,15 +254,39 @@ function pickData(w) { // what to load and name around the spot in view
 /* ---------- 8 moving ---------- */
 let orbit = null, touring = 0, awake = 0; const wake = ms => { awake = Math.max(awake, performance.now() + ms); redraw(); };
 async function fly({ lat, lng, km = 3, tilt, turn, secs }) {
-  stopOrbit(); km = clamp(km, .06, 22000); tilt = clamp(tilt ?? (km > 3000 ? 0 : km > 300 ? 25 : 50), 0, 85); const h = km < 500 ? await heightAt(lat, lng) : 0, hd = turn ?? 0;
+  stopZoom(); stopOrbit(); km = clamp(km, .06, 22000); tilt = clamp(tilt ?? (km > 3000 ? 0 : km > 300 ? 25 : 50), 0, 85); const h = km < 500 ? await heightAt(lat, lng) : 0, hd = turn ?? 0;
   return new Promise(done => camera.flyToBoundingSphere(new C.BoundingSphere(C.Cartesian3.fromDegrees(lng, lat, h), 1), { offset: new C.HeadingPitchRange(hd * RAD, (tilt - 90) * RAD, km * 1000), duration: secs ?? undefined, complete: () => { wake(1500); done(); }, cancel: done }));
 }
-function startOrbit() { const w = look(), c = C.Cartesian3.fromDegrees(w.lng, w.lat, globe.getHeight(C.Cartographic.fromDegrees(w.lng, w.lat)) || 0); orbit = { c, h: camera.heading, p: Math.min(camera.pitch, -.12), r: w.km * 1000 }; $('orbit').setAttribute('aria-pressed', true); wake(1e9); }
+function startOrbit() { stopZoom(); const w = look(), c = C.Cartesian3.fromDegrees(w.lng, w.lat, globe.getHeight(C.Cartographic.fromDegrees(w.lng, w.lat)) || 0); orbit = { c, h: camera.heading, p: Math.min(camera.pitch, -.12), r: w.km * 1000 }; $('orbit').setAttribute('aria-pressed', true); wake(1e9); }
 function stopOrbit() { if (!orbit) return; orbit = null; camera.lookAtTransform(C.Matrix4.IDENTITY); $('orbit').setAttribute('aria-pressed', false); awake = performance.now() + 500; }
 let lastT = performance.now(); scene.preRender.addEventListener(() => { const t = performance.now(), d = Math.min(.1, (t - lastT) / 1000); lastT = t; if (orbit) { orbit.h += d * .1; camera.lookAt(orbit.c, new C.HeadingPitchRange(orbit.h, orbit.p, orbit.r)); } });
 setInterval(() => { if (performance.now() < awake) return; pickBuildings(); tell(); }, 600); (function beat() { if (performance.now() < awake) redraw(); requestAnimationFrame(beat); })(); setInterval(() => { if (orbit) pickBuildings(); }, 900);
 globe.tileLoadProgressEvent.addEventListener(n => { $('busy').hidden = n < 3; });
-const zoomBy = f => { const w = look(); stopOrbit(); const h = camera.positionCartographic.height; if (f < 1) camera.zoomIn(w.km * 1000 * (1 - f)); else camera.zoomOut(Math.min(w.km * 1000 * (f - 1), 2.5e7 - h)); redraw(); };
+// zooming out: small smooth steps, away from the middle of the screen, leveling out to straight above, and no farther than the whole globe
+let zoom = null, zoomLast = 0; const zoomed = new C.HeadingPitchRange(), ctl = scene.screenSpaceCameraController, allZooms = ctl.zoomEventTypes, noPinch = allZooms.filter(t => t !== C.CameraEventType.PINCH);
+const globeKm = () => { const f = camera.frustum, half = Math.atan(Math.tan(f.fovy / 2) * Math.min(1, f.aspectRatio)); return 1.12 * 6378 / Math.sin(half) - 6378; };
+function zoomStart() { // where the camera is now, seen from the spot it looks at
+  if (zoom) return zoom; stopOrbit(); camera.cancelFlight(); const r = camera.getPickRay(new C.Cartesian2(scene.canvas.clientWidth / 2, scene.canvas.clientHeight / 2)), up = Math.max(50, camera.positionCartographic.height);
+  let c = globe.pick(r, scene) || camera.pickEllipsoid(new C.Cartesian2(scene.canvas.clientWidth / 2, scene.canvas.clientHeight / 2)); if (!c || C.Cartesian3.distance(c, camera.positionWC) > up * 12) c = C.Ray.getPoint(r, up * 4); // looking at the sky or far off
+  const v = C.Matrix4.multiplyByPoint(C.Matrix4.inverseTransformation(C.Transforms.eastNorthUpToFixedFrame(c), new C.Matrix4()), camera.positionWC, new C.Cartesian3()), km = C.Cartesian3.magnitude(v) / 1000, side = Math.hypot(v.x, v.y), tilt = Math.atan2(side, v.z);
+  zoomLast = performance.now(); return zoom = { c, turn: tilt > .01 ? Math.atan2(-v.x, -v.y) : camera.heading, km, tilt, km0: km, tilt0: tilt, goal: km };
+}
+function zoomOut(f, from) { const z = zoomStart(), top = Math.max(z.km0, globeKm()); z.goal = clamp((from ?? z.goal) * f, z.km, Math.min(top, from ? top : z.km * 2.5)); awake = Math.max(awake, performance.now() + 1500); redraw(); }
+function stopZoom() { zoom = null; }
+scene.preRender.addEventListener(() => {
+  if (!zoom) return; const z = zoom, t = performance.now(), d = Math.min(.1, (t - zoomLast) / 1000); zoomLast = t; z.km *= (z.goal / z.km) ** (1 - Math.exp(-d * 9)); if (z.goal / z.km < 1.002) z.km = z.goal;
+  let tilt = z.tilt0 * (z.km0 / z.km) ** 1.2; if (tilt < .02) tilt = 0; zoomed.heading = z.turn; zoomed.pitch = tilt - Math.PI / 2; zoomed.range = z.km * 1000; camera.lookAt(z.c, zoomed); camera.lookAtTransform(C.Matrix4.IDENTITY); if (z.km === z.goal && !pinch) zoom = null; else awake = Math.max(awake, t + 300);
+});
+$('globe').addEventListener('wheel', e => { if (e.target !== scene.canvas) return; if (e.deltaY <= 0) { stopZoom(); return; } e.preventDefault(); e.stopPropagation(); const px = e.deltaY * (e.deltaMode ? 33 : 1); zoomOut(Math.exp(Math.min(px, 150) * (e.ctrlKey ? .01 : .0022))); }, { capture: true, passive: false });
+// two fingers: closing them zooms out this way, opening them zooms in as before
+const fingers = new Map(); let pinch = null; const apart = () => { const [a, b] = [...fingers.values()]; return Math.max(20, Math.hypot(a[0] - b[0], a[1] - b[1])); }, endPinch = () => { pinch = null; ctl.zoomEventTypes = allZooms; ctl.enableTilt = true; };
+let edge = 0; for (const type of ['pointerdown', 'pointermove', 'pointerup', 'pointercancel']) $('globe').addEventListener(type, e => {
+  if (e.pointerType !== 'touch') { if (type === 'pointerdown') stopZoom(); return; } if (type === 'pointerup' || type === 'pointercancel') { fingers.delete(e.pointerId); endPinch(); return; } if (type === 'pointermove' && !fingers.has(e.pointerId)) return;
+  fingers.set(e.pointerId, [e.clientX, e.clientY]); if (type === 'pointerdown') { stopZoom(); endPinch(); if (fingers.size === 2) edge = apart(); return; } if (fingers.size !== 2) return; const now = apart();
+  if (!pinch) { edge = Math.max(edge, now); if (now < edge * .96) { stopZoom(); const z = zoomStart(); pinch = { gap: now, low: now, km: z.km }; ctl.zoomEventTypes = noPinch; ctl.enableTilt = false; } }
+  else if (now > pinch.low * 1.04) { endPinch(); stopZoom(); edge = now; } else { pinch.low = Math.min(pinch.low, now); zoomOut(pinch.gap / pinch.low, pinch.km); }
+}, { capture: true });
+ctl.maximumZoomDistance = 2.1e7; const zoomBy = f => { if (f > 1) return zoomOut(f); const w = look(); stopZoom(); stopOrbit(); camera.zoomIn(w.km * 1000 * (1 - f)); redraw(); };
 
 /* ---------- 9 places, numbers and cards ---------- */
 const ALIAS = { usa: 'united states', us: 'united states', america: 'united states', uk: 'united kingdom', england: 'united kingdom', pyramids: 'giza', nile: 'egypt', everest: 'mount everest', karnak: 'luxor', sphinx: 'giza', 'great pyramid': 'giza', 'step pyramid': 'saqqara', tutankhamun: 'valley of the kings', 'king tut': 'valley of the kings', 'angkor wat': 'angkor', 'rapa nui': 'easter island', nemrut: 'mount nemrut', 'temple of isis': 'philae', 'temple of hathor': 'dendera', oracle: 'delphi', acropolis: 'athens', colosseum: 'rome', 'eiffel tower': 'paris' };
@@ -376,7 +400,7 @@ button('views', 'Himalaya', () => run({ go: 'Himalaya', hide: true, layers: { he
 button('views', 'Ice age coasts', () => { run({ hide: true, sea: -120, lat: 53, lng: 2, km: 2600, tilt: 20, layers: { height: true, people: false } }); say('Sea 120 m lower. Britain is joined to Europe by land now under the North Sea.', 10); }); button('views', 'Whole world, start over', () => run({ reset: true }));
 const narrow = matchMedia('(max-width:760px)'), putBar = () => { if (narrow.matches) $('side').insertBefore($('bar'), $('more')); else $('side').after($('bar')); }; narrow.onchange = putBar; putBar();
 $('ask').onsubmit = e => { e.preventDefault(); const q = $('q').value.trim(); if (q) ask(q); $('q').blur(); if (innerWidth < 760) $('side').classList.add('shut'); };
-$('safe').onclick = () => run({ safe: !safe }); $('in').onclick = () => zoomBy(.5); $('out').onclick = () => zoomBy(2); $('orbit').onclick = () => orbit ? stopOrbit() : startOrbit(); $('clean').onclick = () => setClean(!document.body.classList.contains('clean')); addEventListener('keydown', e => { if (e.key === 'Escape') { setClean(false); closeCard(); } });
+$('safe').onclick = () => run({ safe: !safe }); $('in').onclick = () => zoomBy(.5); $('out').onclick = () => zoomBy(1.6); $('orbit').onclick = () => orbit ? stopOrbit() : startOrbit(); $('clean').onclick = () => setClean(!document.body.classList.contains('clean')); addEventListener('keydown', e => { if (e.key === 'Escape') { setClean(false); closeCard(); } });
 $('tilt').onclick = () => { const w = look(), t = camera.pitch / RAD + 90; fly({ ...w, tilt: t < 20 ? 45 : t < 55 ? 68 : 0, turn: camera.heading / RAD, secs: 1.2 }); }; $('north').onclick = () => { const w = look(); fly({ ...w, tilt: camera.pitch / RAD + 90, turn: 0, secs: 1 }); };
 $('more').onclick = () => { const s = $('side').classList.toggle('shut'); $('more').setAttribute('aria-expanded', !s); }; $('cams').onchange = e => { if (e.target.value !== '') showCam(+e.target.value); e.target.value = ''; };
 { const a = el('optgroup'), b = el('optgroup'); a.label = 'Ancient sites'; b.label = 'Cities and nature'; for (const [k, s] of Object.entries(SPOTS).sort((x, y) => x[1][5].localeCompare(y[1][5]))) (CITIES.includes(k) ? b : a).append(new Option(s[5], k)); $('spots').append(a, b); } $('spots').onchange = e => { if (e.target.value) run({ go: e.target.value }); e.target.value = ''; };
