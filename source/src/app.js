@@ -413,7 +413,22 @@ hand.setInputAction(({ position: { x, y } }) => { // a name first, then the grou
   const r = camera.getPickRay(new C.Cartesian2(x, y)), p = r && globe.pick(r, scene) || camera.pickEllipsoid(new C.Cartesian2(x, y)); if (!p) { closeCard(); return; } const q = C.Cartographic.fromCartesian(p); q.height = mountains ? q.height / mountains : 0; loadRelief().catch(() => 0).then(async () => { const lat = q.latitude / RAD, lng = q.longitude / RAD, [tx, ty] = merc(clamp(lat, -85, 85), lng, 8), a = await heights(8, tx | 0, ty | 0).catch(() => null), h = q.height > 1 || !a ? q.height : a[Math.min(255, ty % 1 * 256 | 0) * 256 + Math.min(255, tx % 1 * 256 | 0)]; return tapped({ lat, lng, h }, where.km, L.people); }).catch(oops);
 }, C.ScreenSpaceEventType.LEFT_CLICK); scene.canvas.addEventListener('wheel', stopOrbit, { passive: true }); scene.canvas.addEventListener('pointerdown', () => { touring++; });
 addEventListener('hashchange', () => { if (location.hash !== told) fromHash(); });
-function fromHash() { const a = decodeURIComponent(location.hash.slice(1)); if (!a) return false; const v = a.split(',').map(Number); if (v.length >= 2 && v.every(Number.isFinite)) { fly({ lat: v[0], lng: v[1], km: v[2] || 3, tilt: v[3] ?? 50, turn: v[4] || 0, secs: 0 }); return true; } run({ go: a }); return true; }
+/* ---------- 11 letting Claude move the map from a chat ----------
+   Opening the site once with the owner's private link (#link=<mailbox>/<code>) saves it in this browser. From then on the page listens to that
+   one slot in the owner's own Firebase mailbox: a move comes in, the map does it and writes back where it is. The code is not in this public file. */
+let line = null, lastId = store.get('linkid');
+function listen() {
+  const slot = store.get('link'); line?.close(); line = null; $('linked').hidden = !slot; if (!slot) return; const [box, code] = slot.split('/'), url = `https://${box}.firebaseio.com/${code}.json`; let first = true;
+  const l = line = new EventSource(url), status = t => { $('linkstate').textContent = t; }; status('Connecting to Claude'); l.onerror = () => { status('Connecting to Claude'); first = true; if (l.readyState === 2) setTimeout(() => { if (line === l) listen(); }, 15000); };
+  l.addEventListener('cancel', () => { l.close(); status('This link no longer works. Ask Claude for a new one.'); });
+  l.addEventListener('put', async e => {
+    status('Claude can move this map.'); const waiting = first; first = false; let m; try { m = JSON.parse(JSON.parse(e.data).data); } catch { return; } if (!m?.id || !m.run || typeof m.run !== 'object' || m.id === lastId || waiting && Math.abs(Date.now() - m.at) > 150000) return;
+    lastId = m.id; store.set('linkid', m.id); const back = await run(m.run).catch(err => { console.warn('link', err); return 'That move failed.'; }); fetch(url, { method: 'PUT', body: JSON.stringify(JSON.stringify({ re: m.id, map: back }).slice(0, 3900)) }).catch(() => 0);
+  });
+}
+$('unlink').onclick = () => { store.set('link', null); listen(); say('Disconnected. Open your private link again to reconnect.'); };
+document.addEventListener('visibilitychange', () => { if (!document.hidden && line && line.readyState !== 1) listen(); }); addEventListener('online', listen);
+function fromHash() { const a = decodeURIComponent(location.hash.slice(1)); if (!a) return false; const pair = /^link=([\w-]+\/[\w-]{20,64})$/.exec(a); if (pair) { store.set('link', pair[1]); history.replaceState(null, '', location.pathname); told = ''; listen(); say('Connected. Claude can move this map now.'); return true; } const v = a.split(',').map(Number); if (v.length >= 2 && v.every(Number.isFinite)) { fly({ lat: v[0], lng: v[1], km: v[2] || 3, tilt: v[3] ?? 50, turn: v[4] || 0, secs: 0 }); return true; } run({ go: a }); return true; }
 
 camera.setView({ destination: C.Cartesian3.fromDegrees(10, 20, 1.9e7) });
-(async () => { const hash = location.hash; await Promise.all([document.fonts.load('600 12px "Alegreya Sans"').catch(() => 0), sources().catch(e => { console.error(e); say('Some map pictures did not load. Check your connection.'); })]); $('load').remove(); await loadPlaces().catch(e => { console.error(e); say('Place names did not load.'); }); if (hash) { location.hash = hash; fromHash(); } window.worldmap.ready = true; })();
+(async () => { const hash = location.hash; await Promise.all([document.fonts.load('600 12px "Alegreya Sans"').catch(() => 0), sources().catch(e => { console.error(e); say('Some map pictures did not load. Check your connection.'); })]); $('load').remove(); await loadPlaces().catch(e => { console.error(e); say('Place names did not load.'); }); if (hash) { location.hash = hash; fromHash(); } if (!line) listen(); window.worldmap.ready = true; })();
