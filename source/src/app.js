@@ -1,18 +1,22 @@
 // Street-level world map. Free sources need no key; a Cesium ion key (kept only in this browser) adds sharper worldwide photos and Google 3D.
 import { VectorTile } from '@mapbox/vector-tile';
 import { PbfReader as Pbf } from 'pbf';
-const C = window.Cesium, $ = id => document.getElementById(id), RAD = Math.PI / 180;
-const el = (t, c, s) => { const e = document.createElement(t); if (c) e.className = c; if (s != null) e.textContent = s; return e; };
-const num = v => Math.round(v).toLocaleString('en-US'), short = v => v >= 1e9 ? (v / 1e9).toFixed(2) + ' billion' : v >= 1e6 ? (v / 1e6).toFixed(1) + ' million' : num(v);
-const plain = s => String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g, '').replace(/[^a-z0-9 ]+/g, ' ').replace(/\s+/g, ' ').trim();
-const json = f => fetch('data/' + f).then(r => { if (!r.ok) throw Error(f + ' ' + r.status); return r.json(); });
-const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+import { C, $, RAD, KM, el, num, short, plain, json, clamp, mix, phone } from './util.js';
+import { D, US, WR, opts, time, inYear, Y0, Y1, NOW, MEASURE, NATION, shades, legend, loadUS as loadCensus, loadState, loadWR, loadCells, peopleNear, showCountry, showCity, showUS, showRef, showRegion, showTown, begin, closeCard, cardOpen, refreshCard, tapped, rank, regionAt } from './facts.js';
+import { Beams, beamLook } from './beams.js';
+import { reliefLayer, loadRelief, baseHeight, glowLayer, nightLayer, paintLayer, cityLimits, markLayer, ringAround } from './overlays.js';
+import { names, buildNames, addCounties, addTowns, wantsTowns, pickNames, drawNames } from './names.js';
 
 /* ---------- 1 settings ---------- */
 const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { v == null ? localStorage.removeItem(k) : localStorage.setItem(k, v); } catch { /* private window */ } } };
 let key = store.get('ion') || '', safe = !key || store.get('safe') !== '0';
-const L = { photo: true, streets: true, buildings: true, places: true, sights: true, google: false };
-const NAMES = { photo: 'Photo', streets: 'Streets', buildings: '3D buildings', places: 'City names', sights: 'Landmarks', google: 'Google 3D cities' };
+const START = { photo: true, streets: true, buildings: true, sights: true, google: false, people: true, split: false, density: false, height: false, lights: false, charts: true, cams: true, borders: true, states: true, counties: true, cityborders: false, countrynames: true, statenames: true, countynames: true, citynames: true, peaknames: true }, L = { ...START };
+const NAMES = {
+  layers: { photo: 'Photo', streets: 'Streets', buildings: '3D buildings', sights: 'Landmarks', people: 'People towers', density: 'Density glow', height: 'Height colors', lights: 'City lights at night', charts: 'Charts', cams: 'Public cameras', google: 'Google 3D cities' },
+  lines: { borders: 'Countries', states: 'States', counties: 'Counties', cityborders: 'US city limits' },
+  labels: { countrynames: 'Countries', statenames: 'States', countynames: 'US counties', citynames: 'Cities and towns', peaknames: 'Peaks' },
+};
+let mountains = 1, sea = 0, color = '', tall = 1, ring = null, picked = [];
 
 /* ---------- 2 viewer ---------- */
 C.Ion.defaultAccessToken = key || '';
@@ -31,11 +35,12 @@ function heights(z, x, y) {
   const k = z + '/' + x + '/' + y; if (pics.has(k)) { const p = pics.get(k); pics.delete(k); pics.set(k, p); return p; }
   const p = fetch(`https://s3.amazonaws.com/elevation-tiles-prod/terrarium/${k}.png`).then(r => { if (!r.ok) throw Error('height ' + r.status); return r.blob(); }).then(b => createImageBitmap(b, { colorSpaceConversion: 'none', premultiplyAlpha: 'none' })).then(b => {
     const c = new OffscreenCanvas(256, 256), g = c.getContext('2d', { willReadFrequently: true }); g.drawImage(b, 0, 0); const d = g.getImageData(0, 0, 256, 256).data, o = new Float32Array(65536);
-    for (let i = 0; i < 65536; i++) o[i] = Math.max(-430, d[i * 4] * 256 + d[i * 4 + 1] + d[i * 4 + 2] / 256 - 32768); return o; // the sea stays flat at the bottom of the lowest dry land
+    for (let i = 0; i < 65536; i++) o[i] = d[i * 4] * 256 + d[i * 4 + 1] + d[i * 4 + 2] / 256 - 32768; return o;
   });
   p.catch(() => pics.delete(k)); pics.set(k, p); if (pics.size > 260) pics.delete(pics.keys().next().value); return p;
 }
-const sampleH = (a, u, v) => { const x = clamp(u * 256 - .5, 0, 254.999), y = clamp(v * 256 - .5, 0, 254.999), i = x | 0, j = y | 0, f = x - i, g = y - j, q = j * 256 + i; return (a[q] * (1 - f) + a[q + 1] * f) * (1 - g) + (a[q + 256] * (1 - f) + a[q + 257] * f) * g; };
+const dry = v => v < -430 ? -430 : v; // the sea floor is left out, so the coast stays where it is
+const sampleH = (a, u, v) => { const x = clamp(u * 256 - .5, 0, 254.999), y = clamp(v * 256 - .5, 0, 254.999), i = x | 0, j = y | 0, f = x - i, g = y - j, q = j * 256 + i; return (dry(a[q]) * (1 - f) + dry(a[q + 1]) * f) * (1 - g) + (dry(a[q + 256]) * (1 - f) + dry(a[q + 257]) * f) * g; };
 const merc = (lat, lng, z) => { const n = 2 ** z, s = Math.sin(lat * RAD); return [(lng + 180) / 360 * n, (.5 - Math.log((1 + s) / (1 - s)) / (4 * Math.PI)) * n]; };
 const unmerc = (x, y, z) => { const n = 2 ** z; return [Math.atan(Math.sinh(Math.PI * (1 - 2 * y / n))) / RAD, x / n * 360 - 180]; };
 const TZ = 14;
@@ -52,10 +57,10 @@ async function heightAt(lat, lng) {
 }
 
 /* ---------- 4 photos ---------- */
-const US = C.Rectangle.fromDegrees(-125, 24.4, -66.9, 49.4);
+const US_BOX = C.Rectangle.fromDegrees(-125, 24.4, -66.9, 49.4);
 const sentinel = () => new C.UrlTemplateImageryProvider({ url: 'https://tiles.maps.eox.at/wmts/1.0.0/s2cloudless_3857/default/g/{z}/{y}/{x}.jpg', maximumLevel: 14, credit: new C.Credit('<a href="https://cloudless.eox.at" target="_blank" rel="noopener">Sentinel-2 cloudless by EOX (contains modified Copernicus Sentinel data 2016)</a>', true) });
 function usgs() {
-  const p = new C.UrlTemplateImageryProvider({ url: 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}', maximumLevel: 19, rectangle: US, credit: new C.Credit('US photos: U.S. Geological Survey, National Geospatial Program', true) });
+  const p = new C.UrlTemplateImageryProvider({ url: 'https://basemap.nationalmap.gov/arcgis/rest/services/USGSImageryOnly/MapServer/tile/{z}/{y}/{x}', maximumLevel: 19, rectangle: US_BOX, credit: new C.Credit('US photos: U.S. Geological Survey, National Geospatial Program', true) });
   const near = p.requestImage.bind(p), R = 20037508.342789244;
   p.requestImage = (x, y, z, q) => { // the fast service stops at level 16; closer than that comes from the sharper, slower one
     if (z <= 16) return near(x, y, z, q); const s = 2 * R / 2 ** z;
@@ -67,7 +72,7 @@ function usgs() {
 let scans = []; // fresh 10 m photos of a few ancient sites, added when you get near one (free photos only)
 async function pickScans(w) {
   if (key && !safe || w.km > 90) return; for (const s of scans) { const [a, b, c, d] = s[1]; if (s.on || w.lng < a || w.lng > c || w.lat < b || w.lat > d) continue; s.on = true;
-    try { const p = await C.SingleTileImageryProvider.fromUrl(`data/scans/${s[0]}.jpg`, { rectangle: C.Rectangle.fromDegrees(a, b, c, d), credit: `Site photo: modified Copernicus Sentinel-2 data ${s[2].slice(0, 4)}` }), l = viewer.imageryLayers, i = l.indexOf(layerS); if (s.on !== true || i < 0) return; const y = l.addImageryProvider(p, i); y.show = L.photo; redraw(); } catch (e) { console.warn('scan', e); s.on = false; } }
+    try { const p = await C.SingleTileImageryProvider.fromUrl(`data/scans/${s[0]}.jpg`, { rectangle: C.Rectangle.fromDegrees(a, b, c, d), credit: `Site photo: modified Copernicus Sentinel-2 data ${s[2].slice(0, 4)}` }), y = s.on === true && layer(p, 1); if (!y) return; y.show = L.photo; tint(where.km); redraw(); } catch (e) { console.warn('scan', e); s.on = false; } }
 }
 
 /* ---------- 5 streets, borders and names from OpenStreetMap, by OpenFreeMap ---------- */
@@ -80,19 +85,19 @@ const mvt = async (z, x, y) => {
 const ROAD = { motorway: [3.4, '#ffb36b', 5], trunk: [3, '#ffc98a', 6], primary: [2.6, '#ffe2b0', 8], secondary: [2.1, '#fff3da', 10], tertiary: [1.8, '#ffffff', 12], minor: [1.3, '#ffffff', 13], service: [.8, '#ffffff', 15], rail: [.9, '#b9a9c9', 12], path: [.6, '#d8f0c0', 16] };
 const eachLine = (f, k, go) => { for (const l of f.loadGeometry()) if (l.length > 1) go(l.map(p => [p.x * k, p.y * k])); };
 const PX = 512;
-const streets = {
+const drawn = () => ({
   tileWidth: PX, tileHeight: PX, maximumLevel: 19, minimumLevel: 0, tilingScheme: new C.WebMercatorTilingScheme(), rectangle: new C.WebMercatorTilingScheme().rectangle, tileDiscardPolicy: undefined, errorEvent: new C.Event(), hasAlphaChannel: true, proxy: undefined, ready: true,
   credit: new C.Credit('<a href="https://openfreemap.org" target="_blank" rel="noopener">OpenFreeMap</a> <a href="https://www.openmaptiles.org/" target="_blank" rel="noopener">© OpenMapTiles</a> Data from <a href="https://www.openstreetmap.org/copyright" target="_blank" rel="noopener">OpenStreetMap</a>', true),
   getTileCredits: () => undefined, pickFeatures: () => undefined,
   requestImage(x, y, z) { return drawStreets(x, y, z); },
-};
+});
 async function drawStreets(x, y, z) {
   const c = document.createElement('canvas'); c.width = c.height = PX; if (z < 2) return c;
   const s = Math.max(0, z - 14), n = 2 ** s, X = x >> s, Y = y >> s, t = await mvt(z - s, X, Y).catch(() => null); if (!t) return c;
   const g = c.getContext('2d'), k = PX * n / 4096, ox = (x % n) * PX, oy = (y % n) * PX, near = 2 ** (z - 16); g.translate(-ox, -oy); g.lineJoin = g.lineCap = 'round';
   const draw = (f, w, col) => { g.beginPath(); eachLine(f, k, l => { let a = 1e9, b = 1e9, d = -1e9, e = -1e9; for (const p of l) { if (p[0] < a) a = p[0]; if (p[0] > d) d = p[0]; if (p[1] < b) b = p[1]; if (p[1] > e) e = p[1]; } if (d < ox - 20 || a > ox + PX + 20 || e < oy - 20 || b > oy + PX + 20) return; l.forEach((p, i) => g[i ? 'lineTo' : 'moveTo'](p[0], p[1])); }); g.lineWidth = w; g.strokeStyle = col; g.stroke(); };
-  const bd = t.layers.boundary; if (bd) for (let i = 0; i < bd.length; i++) { const f = bd.feature(i), p = f.properties; if (p.maritime || p.admin_level > (z < 5 ? 2 : z < 9 ? 4 : 6)) continue; draw(f, p.admin_level === 2 ? 2.6 : p.admin_level === 4 ? 1.7 : 1.1, p.admin_level === 2 ? 'rgba(255,236,205,.95)' : p.admin_level === 4 ? 'rgba(255,226,176,.75)' : 'rgba(191,230,255,.6)'); }
-  const ro = t.layers.transportation; if (ro && z >= 6) { const l = []; for (let i = 0; i < ro.length; i++) { const f = ro.feature(i), r = ROAD[f.properties.class]; if (r && z >= r[2]) l.push([r, f]); } l.sort((a, b) => a[0][0] - b[0][0]); g.globalAlpha = z > 15 ? .5 : .75; for (const [r, f] of l) draw(f, r[0] * clamp(near ** .35, .5, 1.7), r[1]); g.globalAlpha = 1; }
+  const bd = t.layers.boundary; if (bd) for (let i = 0; i < bd.length; i++) { const f = bd.feature(i), p = f.properties; if (p.maritime || p.admin_level > (z < 5 ? 2 : z < 9 ? 4 : 6) || !L[p.admin_level <= 2 ? 'borders' : p.admin_level <= 4 ? 'states' : 'counties']) continue; draw(f, p.admin_level === 2 ? 2.6 : p.admin_level === 4 ? 1.7 : 1.1, p.admin_level === 2 ? 'rgba(255,236,205,.95)' : p.admin_level === 4 ? 'rgba(255,226,176,.75)' : 'rgba(191,230,255,.6)'); }
+  const ro = t.layers.transportation; if (ro && z >= 6 && L.streets) { const l = []; for (let i = 0; i < ro.length; i++) { const f = ro.feature(i), r = ROAD[f.properties.class]; if (r && z >= r[2]) l.push([r, f]); } l.sort((a, b) => a[0][0] - b[0][0]); g.globalAlpha = z > 15 ? .5 : .75; for (const [r, f] of l) draw(f, r[0] * clamp(near ** .35, .5, 1.7), r[1]); g.globalAlpha = 1; }
   return c;
 }
 
@@ -108,7 +113,7 @@ function roadName(q) {
 async function addSigns(id, X, Y) {
   signs.set(id, []); try {
     const t = await mvt(14, X, Y), ly = t.layers.transportation_name, out = []; if (!ly) return; const [la, lo] = unmerc(X + .5, Y + .5, 14), a = await heights(14, X, Y).catch(() => null), off = viewer.terrainProvider !== freeGround && a ? (await heightAt(la, lo)) - Math.max(0, sampleH(a, .5, .5)) : 0, unit = 40075016 * Math.cos(la * RAD) / 2 ** 14 / 4096; // meters in one step of the tile's own grid
-    const spot = p => { const [b, c] = unmerc(X + p[0] / 4096, Y + p[1] / 4096, 14); return C.Cartesian3.fromDegrees(c, b, (a ? Math.max(0, sampleH(a, clamp(p[0] / 4096, 0, 1), clamp(p[1] / 4096, 0, 1))) : 0) + off + 1); };
+    const spot = p => { const [b, c] = unmerc(X + p[0] / 4096, Y + p[1] / 4096, 14); return C.Cartesian3.fromDegrees(c, b, ((a ? Math.max(0, sampleH(a, clamp(p[0] / 4096, 0, 1), clamp(p[1] / 4096, 0, 1))) : 0) + off) * mountains + 1); };
     for (let i = 0; i < ly.length; i++) { const f = ly.feature(i), q = f.properties, n = roadName(q), r = ROAD[q.class]; if (!n || !r) continue;
       eachLine(f, 1, l => { const cum = [0]; for (let j = 1; j < l.length; j++) cum.push(cum[j - 1] + Math.hypot(l[j][0] - l[j - 1][0], l[j][1] - l[j - 1][1]) * unit); const len = cum[cum.length - 1]; if (len < 40) return;
         const at = d => { let j = 1; while (j < cum.length - 1 && cum[j] < d) j++; const u = (d - cum[j - 1]) / (cum[j] - cum[j - 1] || 1); return [l[j - 1][0] + (l[j][0] - l[j - 1][0]) * u, l[j - 1][1] + (l[j][1] - l[j - 1][1]) * u]; };
@@ -122,15 +127,15 @@ function pickSigns(w) {
   if (!L.streets && !L.sights || w.km > 9) return; const h = camera.positionCartographic, want = new Map(), add = (lat, lng, R) => { const [x, y] = merc(lat, lng, 14); for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) want.set(`${(x | 0) + i}/${(y | 0) + j}`, [(x | 0) + i, (y | 0) + j]); }; add(w.lat, w.lng, 1); add(h.latitude / RAD, h.longitude / RAD, 0);
   for (const k of signs.keys()) if (!want.has(k)) signs.delete(k); for (const [k, [x, y]] of want) if (!signs.has(k)) addSigns(k, x, y);
 }
-const winA = new C.Cartesian2(), winB = new C.Cartesian2(), winC = new C.Cartesian2(); let signsShown = false;
+const winA = new C.Cartesian2(), winB = new C.Cartesian2(), winC = new C.Cartesian2();
 scene.postRender.addEventListener(() => {
-  const W = scene.canvas.clientWidth, H = scene.canvas.clientHeight, f = Math.min(devicePixelRatio, 2), show = (L.streets || L.sights) && where.km < 9 && !googleOn() && signs.size; if (!show && !signsShown) return; signsShown = !!show;
-  if (signBoard.width !== Math.round(W * f) || signBoard.height !== Math.round(H * f)) { signBoard.width = Math.round(W * f); signBoard.height = Math.round(H * f); } pen.setTransform(f, 0, 0, f, 0, 0); pen.clearRect(0, 0, W, H); if (!show) return;
+  const W = scene.canvas.clientWidth, H = scene.canvas.clientHeight, f = Math.min(devicePixelRatio, 2), show = (L.streets || L.sights) && where.km < 9 && !googleOn() && signs.size;
+  if (signBoard.width !== Math.round(W * f) || signBoard.height !== Math.round(H * f)) { signBoard.width = Math.round(W * f); signBoard.height = Math.round(H * f); } pen.setTransform(f, 0, 0, f, 0, 0); pen.clearRect(0, 0, W, H); const boxes = [], last = new Map(); drawNames(pen, scene, W, H, where, L, boxes); if (!show) return;
   const eye = camera.positionWC, dir = camera.directionWC, far = (where.km * 2600 + 350) ** 2, least = where.km < 1.7 ? 0 : where.km < 4 ? 1.8 : 2.6, seen = [], P = C.SceneTransforms.worldToWindowCoordinates; pen.font = SIGN; pen.textAlign = 'center'; pen.textBaseline = 'middle'; pen.lineJoin = 'round'; pen.lineWidth = 3.6; pen.strokeStyle = 'rgba(16,10,18,.88)';
   for (const l of signs.values()) for (const s of l) { if (s.mark ? !L.sights || where.km > 3 : !L.streets || s.r < least) continue; const x = s.c.x - eye.x, y = s.c.y - eye.y, z = s.c.z - eye.z, d = x * x + y * y + z * z; if (d > far || x * dir.x + y * dir.y + z * dir.z < 0) { s.on = false; continue; } const p = P(scene, s.c, winC); if (!p || p.x < 0 || p.y < 0 || p.x > W || p.y > H) { s.on = false; continue; }
     let w = widths.get(s.n); if (!w) widths.set(s.n, w = pen.measureText(s.n).width + 8); let r = s.mark ? 0 : null; if (!s.mark) for (const e of s.ends) { const a = P(scene, e[0], winA), b = P(scene, e[1], winB); if (a && b && Math.hypot(b.x - a.x, b.y - a.y) >= w) { r = Math.atan2(b.y - a.y, b.x - a.x); break; } } if (r === null) { s.on = false; continue; }
     if (r > Math.PI / 2) r -= Math.PI; else if (r < -Math.PI / 2) r += Math.PI; seen.push([s, p.x, p.y, r, w, s.r + (s.on ? 5 : 0) - Math.sqrt(d / far)]); }
-  seen.sort((a, b) => b[5] - a[5]); const boxes = [], last = new Map(); let n = 0;
+  seen.sort((a, b) => b[5] - a[5]); let n = 0;
   for (const [s, x, y, r, w] of seen) { s.on = false; if (n > 70) continue; const hw = Math.abs(Math.cos(r)) * w / 2 + Math.abs(Math.sin(r)) * 9 + 6, hh = Math.abs(Math.sin(r)) * w / 2 + Math.abs(Math.cos(r)) * 9 + 5; if (boxes.some(q => Math.abs(q[0] - x) < q[2] + hw && Math.abs(q[1] - y) < q[3] + hh)) continue; const mates = last.get(s.n); if (mates?.some(q => Math.hypot(q[0] - x, q[1] - y) < 340)) continue;
     s.on = true; n++; boxes.push([x, y, hw, hh]); if (mates) mates.push([x, y]); else last.set(s.n, [[x, y]]); pen.save(); pen.translate(x, y); if (s.mark) { pen.beginPath(); pen.arc(0, 0, 3.2, 0, 7); pen.stroke(); pen.fillStyle = '#ff8a6b'; pen.fill(); pen.translate(0, -13); } pen.rotate(r); pen.strokeText(s.n, 0, 0); pen.fillStyle = s.mark ? '#ffd0c2' : s.r >= 2.6 ? '#ffe2b0' : '#fff'; pen.fillText(s.n, 0, 0); pen.restore(); }
 });
@@ -150,7 +155,7 @@ async function addBuildings(id, X, Y) {
       const [hx, hy] = merc(la, lo, 14), a = await heights(14, hx | 0, hy | 0).catch(() => null), keyed = viewer.terrainProvider !== freeGround, off = keyed && a ? (await heightAt(la, lo)) - Math.max(0, sampleH(a, .5, .5)) : 0;
       for (let i = 0; i < ly.length; i++) { const f = ly.feature(i), p = f.properties; if (p.hide_3d) continue; const h = Math.max(3, +p.render_height || 5), m = +p.render_min_height || 0;
         for (const poly of VectorTile && classify(f.loadGeometry())) { const o = poly[0]; if (o.length < 4 || o[0].x < 0 || o[0].y < 0 || o[0].x >= 4096 || o[0].y >= 4096) continue; const ring = r => { const q = []; for (let j = 0; j < r.length - 1; j++) { const [b, c] = unmerc(X + r[j].x / 4096, Y + r[j].y / 4096, 14); q.push(c, b); } return C.Cartesian3.fromDegreesArray(q); };
-          const base = (a ? Math.max(0, sampleH(a, o[0].x / 4096, o[0].y / 4096)) : 0) + off, k = .9 + ((i * 7919) % 17) / 100; if (h >= 15 && PYRAMIDS.length) { const q = o.map(v => unmerc(X + v.x / 4096, Y + v.y / 4096, 14)), z = PYRAMIDS.some(b => q[0][0] > b[0] && q[0][1] > b[1] && q[0][0] < b[2] && q[0][1] < b[3]); if (z) { pyr.push(pyramid(q, base - 4, base + h, new C.Color(.74, .62, .44, 1))); continue; } } inst.push(new C.GeometryInstance({ geometry: new C.PolygonGeometry({ polygonHierarchy: new C.PolygonHierarchy(ring(o), poly.slice(1).filter(r => r.length > 3).map(r => new C.PolygonHierarchy(ring(r)))), height: base + m - (m ? 0 : 3), extrudedHeight: base + h, vertexFormat: C.PerInstanceColorAppearance.VERTEX_FORMAT }), attributes: { color: C.ColorGeometryInstanceAttribute.fromColor(new C.Color(.6 * k, .55 * k, .5 * k, 1)) } })); } } }
+          const base = ((a ? Math.max(0, sampleH(a, o[0].x / 4096, o[0].y / 4096)) : 0) + off) * mountains, k = .9 + ((i * 7919) % 17) / 100; if (h >= 15 && PYRAMIDS.length) { const q = o.map(v => unmerc(X + v.x / 4096, Y + v.y / 4096, 14)), z = PYRAMIDS.some(b => q[0][0] > b[0] && q[0][1] > b[1] && q[0][0] < b[2] && q[0][1] < b[3]); if (z) { pyr.push(pyramid(q, base - 4, base + h, new C.Color(.74, .62, .44, 1))); continue; } } inst.push(new C.GeometryInstance({ geometry: new C.PolygonGeometry({ polygonHierarchy: new C.PolygonHierarchy(ring(o), poly.slice(1).filter(r => r.length > 3).map(r => new C.PolygonHierarchy(ring(r)))), height: base + m - (m ? 0 : 3), extrudedHeight: base + h, vertexFormat: C.PerInstanceColorAppearance.VERTEX_FORMAT }), attributes: { color: C.ColorGeometryInstanceAttribute.fromColor(new C.Color(.6 * k, .55 * k, .5 * k, 1)) } })); } } }
     if (!built.has(id)) return; if (!inst.length && !pyr.length) { built.set(id, null); return; }
     const pr = scene.primitives.add(new C.PrimitiveCollection()); for (const [g, solid] of [[inst, true], [pyr, false]]) if (g.length) pr.add(new C.Primitive({ geometryInstances: g, appearance: new C.PerInstanceColorAppearance({ translucent: false, closed: solid }), asynchronous: solid, releaseGeometryInstances: true, allowPicking: false })); pr.show = L.buildings && !googleOn(); built.set(id, pr); wake(4000);
   } catch (e) { console.warn('buildings', e); built.delete(id); }
@@ -162,7 +167,7 @@ function look() { // the spot in the middle of the view and how far away it is
   if (p) { const q = C.Cartographic.fromCartesian(p); where = { lat: q.latitude / RAD, lng: q.longitude / RAD, km: C.Cartesian3.distance(camera.positionWC, p) / 1000 }; } else where = { lat: c.latitude / RAD, lng: c.longitude / RAD, km: c.height / 1000 }; return where;
 }
 function pickBuildings() {
-  const w = look(); pickScans(w); pickSigns(w); const h = camera.positionCartographic, up = h.height - Math.max(0, globe.getHeight(h) || 0); if (!L.buildings || googleOn() || up > 7000 || w.km > 14) { if (up > 20000) for (const [k, p] of built) { if (p && p !== 'busy') scene.primitives.remove(p); built.delete(k); } return; }
+  const w = look(); pickScans(w); pickSigns(w); pickData(w); const h = camera.positionCartographic, up = h.height - Math.max(0, globe.getHeight(h) || 0); if (!L.buildings || googleOn() || up > 7000 || w.km > 14) { if (up > 20000) for (const [k, p] of built) { if (p && p !== 'busy') scene.primitives.remove(p); built.delete(k); } return; }
   const want = new Map(), add = (lat, lng, R) => { const [x, y] = merc(lat, lng, 14); for (let j = -R; j <= R; j++) for (let i = -R; i <= R; i++) want.set(`${(x | 0) + i}/${(y | 0) + j}`, [(x | 0) + i, (y | 0) + j, Math.hypot(i, j)]); }; add(w.lat, w.lng, 1); add(h.latitude / RAD, h.longitude / RAD, 0);
   for (const [k, p] of built) if (!want.has(k) && built.size > 16 && p !== 'busy') { if (p) scene.primitives.remove(p); built.delete(k); }
   let n = [...built.values()].filter(v => v === 'busy').length; for (const [k, [x, y]] of [...want].sort((a, b) => a[1][2] - b[1][2])) if (!built.has(k) && n++ < 2) addBuildings(k, x, y);
@@ -170,25 +175,81 @@ function pickBuildings() {
 const dropBuildings = () => { for (const p of built.values()) if (p && p !== 'busy') scene.primitives.remove(p); built.clear(); };
 
 /* ---------- 7 which sources are on ---------- */
+// ground pictures from bottom to top: 0 photo, 1 close-up photos, 2 height colors and sea, 3 people glow, 4 colored places, 5 city lights, 6 streets and borders, 8 US city limits, 9 outline and circle
+function layer(p, order) { const il = viewer.imageryLayers; let i = 0; while (i < il.length && il.get(i).order <= order) i++; const l = il.addImageryProvider(p, i); l.order = order; return l; }
+const over = {}; // the extra layers: { key, l }. A new key draws that layer again
+function put(order, key, make, alpha = 1) { const o = over[order]; if (o?.key !== key) { if (o) viewer.imageryLayers.remove(o.l); delete over[order]; if (key) over[order] = { key, l: layer(make(), order) }; } if (over[order]) over[order].l.alpha = alpha; }
+const rawHeights = (z, x, y) => heights(z, x, y); let paintSet = 0, seaDrawn = 0;
+function overlays() {
+  put(2, L.height || seaDrawn ? `${L.height}${seaDrawn}` : '', () => reliefLayer(rawHeights, L.height, seaDrawn), L.height && L.photo ? .62 : 1); put(3, L.density ? 'on' : '', glowLayer); put(4, color ? color + paintSet : '', () => paintLayer(color)); put(5, L.lights ? 'on' : '', nightLayer);
+  put(6, L.streets || L.borders || L.states || L.counties ? `${L.streets}${L.borders}${L.states}${L.counties}` : '', drawn); put(8, L.cityborders ? 'on' : '', cityLimits); put(9, picked.length || ring ? `${picked.map(i => i.name + i.lat).join()}${ring?.[0]}` : '', () => markLayer(picked, ring)); tint(where.km); redraw();
+}
 let google = null, gBusy = false, setupId = 0; const googleOn = () => !!(key && !safe && L.google && google);
 async function sources() {
-  const me = ++setupId, il = viewer.imageryLayers, ion = key && !safe; il.removeAll(); for (const s of scans) s.on = false; dropBuildings(); $('safe').setAttribute('aria-pressed', safe); $('mode').textContent = safe ? 'Free-to-use pictures only. Leave the credits at the bottom showing in your video.' : 'Sharpest pictures. For looking and learning, not for videos.';
+  const me = ++setupId, il = viewer.imageryLayers, ion = key && !safe; il.removeAll(); for (const k in over) delete over[k]; for (const s of scans) s.on = false; dropBuildings(); $('safe').setAttribute('aria-pressed', safe); $('mode').textContent = safe ? 'Free-to-use pictures only. Leave the credits at the bottom showing in your video.' : 'Sharpest pictures. For looking and learning, not for videos.';
   viewer.terrainProvider = freeGround;
   let photo = null; if (ion) try { photo = [await C.IonImageryProvider.fromAssetId(2)]; } catch (e) { say('Cesium did not accept the key, or its photo is not available. Showing the free photos.'); console.warn(e); }
-  if (me !== setupId) return; for (const p of photo || [sentinel(), usgs()]) { const l = il.addImageryProvider(p); l.show = L.photo; if (!photo && p.url?.includes('eox')) { l.brightness = .82; l.contrast = 1.08; l.saturation = .8; worldPhoto = l; tint(where.km); } } layerS = il.addImageryProvider(streets); layerS.show = L.streets;
+  if (me !== setupId) return; for (const p of photo || [sentinel(), usgs()]) { const l = layer(p, 0); l.show = L.photo; l.world = !photo && p.url?.includes('eox'); if (l.world) l.contrast = 1.08; } overlays();
   if (ion) try { const t = await C.createWorldTerrainAsync({ requestVertexNormals: true }); if (me === setupId) { viewer.terrainProvider = t; dropBuildings(); signs.clear(); } } catch (e) { console.warn(e); }
   await showGoogle(); redraw();
 }
-let layerS, worldPhoto; const tint = km => { if (!worldPhoto) return; const f = clamp(.6 + (km - 60) / 1200, .6, 1); worldPhoto.saturation = .8 - .2 * f; worldPhoto.hue = -.13 * f; worldPhoto.brightness = .82 - .06 * f; }; // the world photo turns yellow-green over deserts
+// the world photo turns yellow-green over deserts, and photos step back when a layer on top has something to say
+function tint(km) {
+  const f = clamp(.6 + (km - 60) / 1200, .6, 1), il = viewer.imageryLayers, dim = L.lights ? .2 : L.density ? .62 : 1, grey = L.lights ? .5 : L.density ? .4 : 1;
+  for (let i = 0; i < il.length; i++) { const l = il.get(i); if (l.order > 2) continue; l.saturation = (l.world ? .8 - .2 * f : 1) * grey; l.hue = l.world ? -.13 * f : 0; l.brightness = (l.world ? .82 - .06 * f : 1) * dim; } if (over[4]) over[4].l.alpha = km > 60 ? .68 : km > 8 ? .5 : .32; if (over[6]) over[6].l.alpha = L.lights ? .35 : 1;
+}
 async function showGoogle() {
   const on = !!(key && !safe && L.google); if (on && !google && !gBusy) { gBusy = true; try { google = scene.primitives.add(await C.createGooglePhotorealistic3DTileset({ onlyUsingWithGoogleGeocoder: true }, { showCreditsOnScreen: true })); } catch (e) { say('Google 3D is not available with this key.'); console.warn(e); L.google = false; } gBusy = false; }
   if (google) google.show = googleOn(); globe.show = !googleOn(); for (const p of built.values()) if (p && p !== 'busy') p.show = L.buildings && !googleOn(); marks(); redraw();
 }
+const LINES = Object.keys(NAMES.lines), LABELS = Object.keys(NAMES.labels);
 function setLayers(o) {
+  o = { ...o }; const all = (keys, v) => Object.fromEntries(keys.map(k => [k, !!v && START[k]])); if ('lines' in o) o = { ...all(LINES, o.lines), ...o }; if ('names' in o) o = { ...all(LABELS, o.names), ...o }; if ('satellite' in o) o.photo ??= o.satellite; if ('places' in o) o = { citynames: o.places, countrynames: o.places, ...o };
   for (const k in o) if (k in L) L[k] = !!o[k]; if (L.google && (!key || safe) && 'google' in o) { if (!key) { L.google = false; say('Google 3D needs your free Cesium key. Paste it under Settings.'); } else { safe = false; store.set('safe', '0'); sources(); } }
-  for (let i = 0; i < viewer.imageryLayers.length; i++) { const l = viewer.imageryLayers.get(i); l.show = l === layerS ? L.streets : L.photo; } showGoogle(); marks(); redraw();
+  for (let i = 0; i < viewer.imageryLayers.length; i++) { const l = viewer.imageryLayers.get(i); if (l.order < 2) l.show = L.photo; } if ('charts' in o) { opts.charts = L.charts; refreshCard(); } overlays(); showGoogle(); marks(); wake(600); pickData(where);
 }
-function marks() { for (const b of document.querySelectorAll('[data-k]')) b.setAttribute('aria-pressed', L[b.dataset.k]); if (names) names.show = L.places; }
+function marks() {
+  for (const b of document.querySelectorAll('[data-k]')) b.setAttribute('aria-pressed', L[b.dataset.k]); $('together').setAttribute('aria-pressed', !L.split); $('apart').setAttribute('aria-pressed', L.split);
+  $('bare').textContent = [...LINES, ...LABELS].some(k => L[k]) ? 'Hide all lines and names' : 'Bring back lines and names';
+}
+
+/* ---------- 7b people towers, years and the other sliders ---------- */
+const group = scene.primitives.add(new C.PrimitiveCollection()); let world = null, playing = null, grow = 0;
+const FINE = { index: null, busy: new Set(), got: new Map(), packs: new Map() };
+const loadWorld = () => loadCells().then(l => { if (world) return; world = group.add(new Beams(l, .0017 * KM * 1000)); setYear(time.year); }).catch(e => { console.warn('people', e); });
+const fineYear = m => { const f = (time.year - Y0) / 5, i = Math.min(Math.floor(f), (Y1 - Y0) / 5 - 1), t = f - i, b = m.b; m.set(r => mix(b[r.o + i], b[r.o + i + 1], t) * 25 / 9 / 12900 * .35); m.year = time.year; };
+async function loadFine(id) { // 3 km squares in 20 degree tiles, 14 numbers each: place, then people (in 25s) for each year
+  FINE.busy.add(id); try {
+    await loadRelief().catch(() => 0); const [p, from, n] = FINE.index[id]; if (!FINE.packs.has(p)) { FINE.packs.set(p, fetch(`data/fine/${p}.bin`).then(r => { if (!r.ok) throw Error(r.status); return r.arrayBuffer(); })); if (FINE.packs.size > 4) FINE.packs.delete(FINE.packs.keys().next().value); } const b = new Uint16Array((await FINE.packs.get(p).catch(e => { FINE.packs.delete(p); throw e; })).slice(from, from + n)), rows = [];
+    for (let k = 0; k < b.length; k += 14) if (!phone || b[k + 12] > 200) { const lat = b[k] / 300 - 90, lng = b[k + 1] / 180 - 180; rows.push({ lat, lng, h: baseHeight(lat, lng) * mountains, o: k + 2 }); }
+    const m = group.add(new Beams(rows, .00021 * KM * 1000)); m.b = b; fineYear(m); FINE.got.set(id, m); if (FINE.got.size > (phone ? 5 : 9)) { const [old, x] = FINE.got.entries().next().value; group.remove(x); FINE.got.delete(old); }
+  } catch (e) { console.warn('towers', id, e); delete FINE.index[id]; } finally { FINE.busy.delete(id); pickTowers(where); redraw(); }
+}
+function pickTowers(w) {
+  const near = L.people && L.split && w.km < 3950; if (near && !FINE.index) { FINE.index = {}; json('fine/tiles.json').then(l => { FINE.index = l; pickTowers(where); }).catch(() => { FINE.index = null; }); }
+  const reach = 6 + w.km / KM * 40, want = near ? Object.keys(FINE.index).map(id => { const [r, c] = id.split('-').map(Number); return { id, d: Math.max(0, Math.abs(r * 20 - 80 - w.lat) - 10, (Math.abs((c * 20 - 170 - w.lng + 540) % 360 - 180) - 10) * Math.cos(w.lat * RAD)) }; }).filter(a => a.d < reach).sort((a, b) => a.d - b.d).slice(0, phone ? 3 : 6) : [];
+  for (const { id } of want) { const m = FINE.got.get(id); if (m) { FINE.got.delete(id); FINE.got.set(id, m); if (m.year !== time.year) fineYear(m); } else if (!FINE.busy.has(id)) loadFine(id); } const split = near && want.length && FINE.got.has(want[0].id); for (const m of FINE.got.values()) m.show = split; if (world) world.show = !split;
+}
+scene.preRender.addEventListener(() => { // towers keep their size on the screen: they shrink toward the ground as you come closer
+  const c = camera.positionCartographic, g = where.km < 400 ? Math.max(0, globe.getHeight(c) || 0) : 0, up = Math.max(20, c.height - g), d = Math.min(up / Math.max(.17, Math.sin(-camera.pitch)), up * 6) / 1000 / KM, to = L.people && !googleOn() ? 1 : 0; if (grow !== to) { grow = Math.abs(to - grow) < .02 ? to : mix(grow, to, .16); wake(100); }
+  beamLook.tall = grow * tall * .34 * Math.min(d / 1.5, 1) * mix(1.7, 1, clamp((d - .1) / .9, 0, 1)) * KM * 1000; beamLook.near = d * .035 * KM * 1000;
+});
+function setYear(y) {
+  time.year = clamp(y, Y0, Y1); const n = Math.round(time.year); world?.set(r => inYear(r.v) / 1770 / 12900); for (const m of FINE.got.values()) if (m.show) fineYear(m); $('year').value = n; $('yearv').textContent = n + (n > NOW ? ', forecast' : n === NOW ? ', now' : ''); const t = $('when'); t.hidden = n === NOW && !playing;
+  t.replaceChildren(el('b', '', String(n)), el('span', '', D.world ? short(inYear(D.world.years)) + (n > NOW ? ' people, forecast' : ' people') : '')); if (!playing) refreshCard(true); redraw();
+}
+function playYears(o) { if (!o) { if (playing) awake = 0; playing = null; $('play').textContent = 'Play years'; setYear(time.year); return; } if (!L.people) setLayers({ people: true }); playing = { from: o.from, to: o.to, secs: o.secs, at: performance.now() }; $('play').textContent = 'Stop'; setYear(o.from); wake(o.secs * 1000 + 300); }
+scene.preRender.addEventListener(() => { if (!playing) return; const k = Math.min(1, (performance.now() - playing.at) / playing.secs / 1000); setYear(mix(playing.from, playing.to, k)); if (k === 1) playYears(null); });
+function setTall(v) { tall = v; $('tall').value = v; $('tallv').textContent = v === 1 ? 'normal' : v + ' times'; redraw(); }
+let seaT, exT; function setSea(v) { sea = v; $('sea').value = v; $('seav').textContent = v === 0 ? 'today' : v < 0 ? `${-v} m lower${v <= -115 ? ', ice age' : ''}` : `${v} m higher${v >= 65 ? ', all ice melted' : ''}`; clearTimeout(seaT); seaT = setTimeout(() => { seaDrawn = sea; overlays(); }, 200); }
+function setMountains(v) { mountains = v; $('ex').value = v; $('exv').textContent = v === 1 ? 'real' : v === 0 ? 'flat' : v + ' times real'; scene.verticalExaggeration = v; redraw(); clearTimeout(exT); exT = setTimeout(() => { dropBuildings(); signs.clear(); for (const m of FINE.got.values()) group.remove(m); FINE.got.clear(); pickBuildings(); }, 300); }
+function setColor(k) { color = shades(k) ? k : ''; $('paint').value = color; overlays(); if (!color) { legend(null); return; } loadCensus().then(() => { if (color === k) legend(shades(k)); }).catch(() => say('Those numbers did not load. Try again.')); }
+opts.pick = i => { picked = !i ? [] : i.raw ? [i] : i.state ? US.counties.filter(c => c.st === i.st) : i.id && i.area ? (i.name === 'United States' ? US.counties || [] : WR.of[i.name] || []) : []; overlays(); };
+opts.changed = () => { addCounties(); pickData(where); redraw(); };
+function pickData(w) { // what to load and name around the spot in view
+  if (!D.names) return; pickTowers(w); if (w.km < 1950 && L.citynames && wantsTowns()) { addTowns([], []); loadUS().then(async u => { addTowns(u, []); addTowns(u, await loadTowns()); pickData(where); redraw(); }).catch(e => console.warn('towns', e)); }
+  if (w.km < 1100 && L.countynames && !US.counties && w.lng < -64 && w.lat > 17) loadCensus().catch(() => 0); const c = new C.Cartographic(); pickNames(w, L, (la, lo) => { C.Cartographic.fromDegrees(lo, la, 0, c); return Math.max(0, globe.getHeight(c) || 0) * mountains; });
+}
 
 /* ---------- 8 moving ---------- */
 let orbit = null, touring = 0, awake = 0; const wake = ms => { awake = Math.max(awake, performance.now() + ms); redraw(); };
@@ -204,17 +265,15 @@ globe.tileLoadProgressEvent.addEventListener(n => { $('busy').hidden = n < 3; })
 const zoomBy = f => { const w = look(); stopOrbit(); const h = camera.positionCartographic.height; if (f < 1) camera.zoomIn(w.km * 1000 * (1 - f)); else camera.zoomOut(Math.min(w.km * 1000 * (f - 1), 2.5e7 - h)); redraw(); };
 
 /* ---------- 9 places, numbers and cards ---------- */
-const D = {}; let names;
 const ALIAS = { usa: 'united states', us: 'united states', america: 'united states', uk: 'united kingdom', england: 'united kingdom', pyramids: 'giza', nile: 'egypt', everest: 'mount everest', karnak: 'luxor', sphinx: 'giza', 'great pyramid': 'giza', 'step pyramid': 'saqqara', tutankhamun: 'valley of the kings', 'king tut': 'valley of the kings', 'angkor wat': 'angkor', 'rapa nui': 'easter island', nemrut: 'mount nemrut', 'temple of isis': 'philae', 'temple of hathor': 'dendera', oracle: 'delphi', acropolis: 'athens', colosseum: 'rome', 'eiffel tower': 'paris' };
 const SPOTS = { giza: [29.9773, 31.1325, 1.7, 62, 40, 'The pyramids of Giza'], luxor: [25.7188, 32.6573, 1.4, 60, 20, 'Karnak, Luxor'], stonehenge: [51.1789, -1.8262, .5, 55, 0, 'Stonehenge'], 'gobekli tepe': [37.2231, 38.9225, .7, 50, 0, 'Göbekli Tepe'], teotihuacan: [19.6925, -98.8438, 1.8, 60, 15, 'Teotihuacan'], 'machu picchu': [-13.1631, -72.545, 1.3, 62, 330, 'Machu Picchu'], angkor: [13.4125, 103.867, 1.8, 55, 90, 'Angkor Wat'], 'grand canyon': [36.09, -112.11, 14, 68, 0, 'Grand Canyon'], paris: [48.8584, 2.2945, 1.6, 62, 130, 'Paris'], rome: [41.8902, 12.4922, 1.2, 60, 300, 'Rome'], 'new york': [40.7484, -73.9857, 2.6, 65, 30, 'New York'], jerusalem: [31.778, 35.2354, 1.2, 60, 0, 'Jerusalem'], athens: [37.9715, 23.7257, 1, 62, 30, 'Athens'] };
 const CITIES = ['paris', 'rome', 'new york', 'jerusalem', 'athens', 'grand canyon']; // the rest of the list is ancient sites
 Object.assign(SPOTS, { "abu simbel": [22.3372, 31.6258, 0.7, 58, 310, "Abu Simbel"], "valley of the kings": [25.7402, 32.6014, 1.6, 60, 0, "Valley of the Kings"], dendera: [26.142, 32.6702, 0.8, 55, 0, "Dendera, temple of Hathor"], abydos: [26.1848, 31.919, 0.8, 55, 0, "Abydos, temple of Seti"], edfu: [24.9778, 32.8734, 0.6, 55, 0, "Edfu, temple of Horus"], philae: [24.025, 32.8845, 0.7, 55, 0, "Philae, temple of Isis"], saqqara: [29.8713, 31.2165, 1.2, 60, 0, "Saqqara, the step pyramid"], petra: [30.3285, 35.4444, 1.8, 62, 0, "Petra"], delphi: [38.4824, 22.501, 0.9, 62, 0, "Delphi"], eleusis: [38.0411, 23.5385, 0.6, 55, 0, "Eleusis"], knossos: [35.298, 25.1631, 0.6, 55, 0, "Knossos"], ephesus: [37.9395, 27.341, 1.2, 60, 120, "Ephesus"], "mount nemrut": [37.9807, 38.7408, 1.6, 66, 0, "Mount Nemrut"], derinkuyu: [38.3735, 34.7351, 0.7, 50, 0, "Derinkuyu, the underground city"], baalbek: [34.0069, 36.2039, 0.7, 55, 0, "Baalbek"], babylon: [32.5363, 44.4209, 1.8, 55, 0, "Babylon"], ur: [30.9627, 46.1031, 0.8, 55, 0, "Ur, the great ziggurat"], persepolis: [29.9352, 52.8916, 0.9, 60, 60, "Persepolis"], pompeii: [40.7497, 14.4869, 1.5, 60, 340, "Pompeii"], ggantija: [36.0472, 14.269, 0.5, 50, 0, "Ġgantija temples, Malta"], newgrange: [53.6947, -6.4755, 0.6, 58, 330, "Newgrange"], avebury: [51.4286, -1.8543, 1, 52, 0, "Avebury stone circle"], "chichen itza": [20.6843, -88.5678, 1, 58, 0, "Chichén Itzá"], tikal: [17.2221, -89.6237, 1.2, 60, 0, "Tikal"], palenque: [17.484, -92.0463, 0.9, 60, 180, "Palenque"], tiwanaku: [-16.5546, -68.6735, 1.2, 55, 0, "Tiwanaku"], sacsayhuaman: [-13.5098, -71.9817, 1, 60, 180, "Sacsayhuamán"], "easter island": [-27.1258, -109.2769, 1.5, 62, 0, "Easter Island, Ahu Tongariki"], cahokia: [38.6605, -90.0621, 1.2, 58, 0, "Cahokia Mounds"], "serpent mound": [39.0253, -83.4303, 0.5, 45, 0, "Serpent Mound"], borobudur: [-7.6079, 110.2038, 0.9, 58, 0, "Borobudur"], "mohenjo daro": [27.3294, 68.1386, 1.2, 55, 0, "Mohenjo-daro"], lalibela: [12.0319, 39.0411, 0.7, 55, 0, "Lalibela"], "great zimbabwe": [-20.2674, 30.9338, 1, 55, 0, "Great Zimbabwe"] });
 const STATES = {}; let usIdx = null;
 async function loadPlaces() {
-  const [c, n, ci, cams, st, pk] = await Promise.all([json('countries.json'), json('nations.json'), json('cities.json'), json('cams.json'), json('us-states.json'), json('peaks.json')]); scans = await json('scans.json').catch(() => []); const EASY = { 'Russian Federation': 'Russia', 'Dem. Rep. Korea': 'North Korea', 'Republic of Korea': 'South Korea', 'Lao PDR': 'Laos' };
+  const [c, n, ci, cams, st, pk] = await Promise.all([json('countries.json'), json('nations.json'), json('cities.json'), json('cams.json'), json('us-states.json'), json('peaks.json')]); scans = await json('scans.json').catch(() => []); const [sn, wd] = await Promise.all([json('statenames.json'), json('world.json')]), EASY = { 'Russian Federation': 'Russia', 'Dem. Rep. Korea': 'North Korea', 'Republic of Korea': 'South Korea', 'Lao PDR': 'Laos' };
   Object.assign(D, { countries: c.map(a => ({ ...a, name: EASY[a.name] || a.name })), nat: n, cities: ci, cams, peaks: pk }); for (const s of st) STATES[s[0]] = s;
-  names = scene.primitives.add(new C.LabelCollection({ scene })); const put = (t, lat, lng, size, near, far, col = '#fff') => names.add({ position: C.Cartesian3.fromDegrees(lng, lat, 0), text: t, font: `${size}px "Alegreya Sans",sans-serif`, fillColor: C.Color.fromCssColorString(col), outlineColor: C.Color.fromCssColorString('#100a12'), outlineWidth: 4, style: C.LabelStyle.FILL_AND_OUTLINE, scale: .5, distanceDisplayCondition: new C.DistanceDisplayCondition(near, far), heightReference: C.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: 5e6, horizontalOrigin: C.HorizontalOrigin.CENTER, id: t });
-  for (const a of D.countries) if (a.pop > 2e6 || a.area > 2e5) put(a.name, a.lat, a.lng, 36, 1.4e6, clamp((a.span || 3) * 1.1e6, 4e6, 2.2e7), '#ffe2b0'); D.cities.forEach((a, i) => put(a.name, a.lat, a.lng, a.cap ? 34 : 30, 6e3, a.cap ? 4.5e6 : clamp(5.5e6 - i * 9e3, 6e5, 4.5e6))); marks(); redraw();
+  D.big = ci.filter(a => a.now).sort((a, b) => b.now[10] - a.now[10]); D.big.forEach((a, i) => { a.place = i + 1; }); Object.assign(D, { states: sn, world: wd, names: true }); buildNames(); marks(); pickData(look()); redraw(); loadWorld();
   $('cams').append(new Option('Pick a camera', '')); cams.forEach((a, i) => $('cams').append(new Option(a[0], i)));
 }
 const loadUS = () => usIdx ||= json('us-index.json').then(l => l.map(a => ({ name: a[0], st: a[1], lat: a[2], lng: a[3], pop: a[4], county: !!a[5], k: plain(a[0]) }))).catch(e => { usIdx = null; throw e; });
@@ -233,51 +292,102 @@ async function find(q) {
   const sp = SPOTS[n]; if (sp) return { lat: sp[0], lng: sp[1], km: sp[2], tilt: sp[3], turn: sp[4], name: sp[5], city: D.cities.find(c => c.now && plain(c.name) === n) };
   const hit = (l, f) => l.find(a => plain(f(a)) === n), co = hit(D.countries, a => a.name); if (co) return { lat: co.lat, lng: co.lng, km: clamp((co.span || 1) * 160, 40, 9000), name: co.name, country: co };
   const us = await loadUS().catch(() => []); const parts = splitPlace(q), st = parts[1] && Object.entries(STATES).find(([, s]) => plain(s[1]) === plain(parts[1]) || plain(s[2] || '') === plain(parts[1])), nn = plain(parts[0]);
-  const s = Object.entries(STATES).find(([, a]) => plain(a[1]) === n); if (s && n !== 'georgia') return { lat: s[1][3], lng: s[1][4], km: s[1][5], name: s[1][1] };
+  const s = Object.entries(STATES).find(([, a]) => plain(a[1]) === n); if (s && n !== 'georgia') return { lat: s[1][3], lng: s[1][4], km: s[1][5], name: s[1][1], usState: s[0] };
+  if (n === 'himalaya' || n === 'himalayas') return { lat: 27.9, lng: 85.5, km: 420, tilt: 66, name: 'Himalaya' };
   const big = !st && hit(D.cities.filter(a => a.now), a => a.name); if (big && big.now[10] > 1.5e6) return { lat: big.lat, lng: big.lng, km: 9, name: big.name, city: big };
   const all = us.filter(a => a.k === nn && (!st || a.st === st[0])), p = all.find(a => a.st === '48' && !st) || all[0], land = parts[1] && plain(parts[1]), abroad = st ? null : (await loadTowns().catch(() => [])).reduce((m, t) => t[0] === nn && (!land || t[6] === land || t[7] === land) && t[4] > (m?.[4] || 0) ? t : m, null);
-  if (abroad && (land || !p || abroad[4] > 1e5 && abroad[4] > 3 * p.pop)) return { lat: abroad[2], lng: abroad[3], km: clamp(Math.sqrt(abroad[4]) / 25, 1.8, 12), name: abroad[1], note: `${short(abroad[4])} people`, small: abroad[5] + '. GeoNames.' }; if ((p && !land || p && st) && !p.county && !p.mid) { p.mid = true; Object.assign(p, await downtown(p).catch(() => ({}))); }
+  const pr = !st && D.states.find(a => plain(a[0]) === nn && !/^United States/.test(a[4]) && (!land || plain(a[4]) === land)); const province = () => pr && ({ lat: pr[1], lng: pr[2], km: clamp(pr[3] * 211, 90, 5000), name: pr[0], region: pr }); if (pr && !(p?.pop > 3e4) && !(abroad?.[4] > 1e5)) return province();
+  if (abroad && (land || !p || abroad[4] > 1e5 && abroad[4] > 3 * p.pop)) return { lat: abroad[2], lng: abroad[3], km: clamp(Math.sqrt(abroad[4]) / 25, 1.8, 12), name: abroad[1], note: `${short(abroad[4])} people`, town: { name: abroad[1], pop: abroad[4], where: abroad[5] } }; if ((p && !land || p && st) && !p.county && !p.mid) { p.mid = true; Object.assign(p, await downtown(p).catch(() => ({}))); }
   if (p && !land || p && st) return { lat: p.dLat ?? p.lat, lng: p.dLng ?? p.lng, km: p.county ? 70 : clamp(Math.sqrt(p.pop) / 25, 2.5, 25), name: p.name, us: p };
-  if (big) return { lat: big.lat, lng: big.lng, km: 9, name: big.name, city: big }; const any = !st && !land && hit(D.cities, a => a.name); if (any) return { lat: any.lat, lng: any.lng, km: 9, name: any.name, note: any.pop ? short(any.pop) + ' people' : any.country || '', small: any.pop ? any.country : '' }; const pk = hit(D.peaks, a => a.name); if (pk) return { lat: pk.lat, lng: pk.lng, km: 14, tilt: 68, name: pk.name, note: num(pk.elev) + ' m high' };
+  if (big) return { lat: big.lat, lng: big.lng, km: 9, name: big.name, city: big }; const any = !st && !land && hit(D.cities, a => a.name); if (any) return { lat: any.lat, lng: any.lng, km: 9, name: any.name, note: any.pop ? short(any.pop) + ' people' : any.country || '', small: any.pop ? any.country : '' };   if (pr) return province(); const pk = hit(D.peaks, a => a.name); if (pk) return { lat: pk.lat, lng: pk.lng, km: 14, tilt: 68, name: pk.name, note: num(pk.elev) + ' m high' };
   if (key) try { const g = new C.IonGeocoderService({ scene }), r = await g.geocode(q, C.GeocodeType.SEARCH); if (r[0]) { const d = r[0].destination, w = d instanceof C.Rectangle, c = w ? C.Rectangle.center(d) : C.Cartographic.fromCartesian(d); return { lat: c.latitude / RAD, lng: c.longitude / RAD, km: w ? clamp(Math.max(C.Rectangle.computeHeight(d), .6 * C.Rectangle.computeWidth(d)) * 6371 * 1.5, .35, 9000) : .6, name: r[0].displayName }; } } catch (e) { console.warn(e); }
   return null;
 }
-const MORE = [['earn', 'Income per person', v => '$' + num(v)], ['life', 'Life expectancy', v => v.toFixed(1) + ' years'], ['children', 'Children per woman', v => v.toFixed(1)], ['kids', 'Under age 15', v => Math.round(v) + '%'], ['cities', 'Live in cities and towns', v => Math.round(v) + '%'], ['poorest', 'Live on under $3 a day', v => (v < 10 ? v.toFixed(1) : Math.round(v)) + '%'], ['online', 'Use the internet', v => Math.round(v) + '%'], ['forest', 'Land that is forest', v => Math.round(v) + '%']];
-function cardFor(t, big, note, extra = []) { const c = $('card'), x = el('button', '', 'Close'); x.id = 'close'; x.onclick = () => { c.hidden = true; }; c.replaceChildren(x, el('h2', '', t)); if (big) c.append(el('div', 'big', big)); if (note) c.append(el('p', 'note', note)); c.append(...extra); c.hidden = false; c.scrollTop = 0; }
-function show(f) {
-  if (f.country) { const c = f.country, o = D.nat[c.name] || {}, w = D.nat.World, fx = el('div', 'facts'); for (const [k, t, s] of MORE) if (o[k]) { const d = el('div'); d.append(el('b', '', s(o[k][0])), t, el('em', '', 'World ' + s(w[k][0]))); fx.append(d); } cardFor(c.name, c.pop && short(c.pop), c.pop ? `people in ${c.year}, about ${num(c.pop / c.area)} per square km` : '', [fx, el('p', 'note', 'World Bank, newest year for each.')]); }
-  else if (f.us) cardFor(f.us.name, short(f.us.pop), `people in 2025, ${STATES[f.us.st]?.[1] || ''}. US Census Bureau.`); else if (f.city) cardFor(f.name, short(f.city.now[10]), 'people within 40 km of the center in 2025. European Commission GHS-POP estimate.'); else if (f.note) cardFor(f.name, f.note, f.small || '');
+function cardFor(t, big, note, extra = []) { const c = begin(t); if (big) c.append(el('div', 'big', big)); if (note) c.append(el('p', 'note', note)); c.append(...extra); }
+async function show(f) {
+  if (f.country) return showCountry(f.country); if (f.city) return showCity(f.city); if (f.town) return showTown(f.town); if (f.usState) { await loadCensus(); return showUS(US.st[f.usState]); } if (f.us) return showRef(f.us);
+  if (f.region) { await loadWR(); const i = WR.all.find(i => plain(i.name) === plain(f.name) && Math.abs(i.lat - f.lat) < 3) || regionAt(f.lat, f.lng); if (i) showRegion(i); return; } if (f.note) cardFor(f.name, f.note, f.small || ''); else closeCard();
 }
-let flagged; function flag(f) { // names the place you searched for, right on the map
-  if (!names) return; if (flagged) names.remove(flagged); flagged = null; if (f.country || f.km > 1500) return; flagged = names.add({ position: C.Cartesian3.fromDegrees(f.lng, f.lat, 0), text: f.name, font: '700 38px "Alegreya Sans",sans-serif', fillColor: C.Color.WHITE, outlineColor: C.Color.fromCssColorString('#8a2a14'), outlineWidth: 8, style: C.LabelStyle.FILL_AND_OUTLINE, scale: .5, heightReference: C.HeightReference.CLAMP_TO_GROUND, disableDepthTestDistance: 5e6, horizontalOrigin: C.HorizontalOrigin.CENTER, pixelOffset: new C.Cartesian2(0, -14) }); nameReach = 0; redraw();
-}
-function showCam(i) { const a = D.cams[i]; if (!a) return; fly({ lat: a[1], lng: a[2], km: 3 }); const l = el('a', 'watch', 'Watch on the owner\'s site'); l.href = a[4]; l.target = '_blank'; l.rel = 'noopener'; cardFor(a[0], null, `${a[3]}. ${a[5]}`, [l]); }
+const flag = f => { flagged = f.country || f.region || f.usState || f.km > 1500 ? null : { t: f.name, k: 'pin', lat: f.lat, lng: f.lng, max: Math.max(400, f.km * 8) }; setPins(); }; let flagged = null, pins = [];
+const setPins = () => { names.pins = flagged ? [...pins, flagged] : pins; pickData(where); redraw(); };
+function showCam(i, go = true) { const a = D.cams[i]; if (!a) return; if (go) fly({ lat: a[1], lng: a[2], km: 3 }); const l = el('a', 'watch', 'Watch on the owner\'s site'); l.href = a[4]; l.target = '_blank'; l.rel = 'noopener'; cardFor(a[0], null, `${a[3]}. ${a[5]}`, [l]); }
 
 /* ---------- 10 commands, also from the address bar and from Claude ---------- */
 let sayT; function say(t, s = 7) { $('say').textContent = t; $('say').hidden = !t; clearTimeout(sayT); if (t) sayT = setTimeout(() => { $('say').hidden = true; }, s * 1000); }
-async function run(c) {
+const fin = (v, a, b) => Number.isFinite(+v) && v !== null && v !== '' ? clamp(+v, a, b) : undefined;
+const setClean = on => { document.body.classList.toggle('clean', on); $('clean').textContent = on ? 'Show panels' : 'Hide panels'; };
+async function run(c) { // every way of moving the map ends here
   if (typeof c === 'string') c = { go: c }; const me = c.inTour ? touring : ++touring; if (c.steps) { for (const s of c.steps) { if (me !== touring) return 'stopped'; await run({ ...s, inTour: 1 }); await new Promise(r => setTimeout(r, (s.wait ?? 5) * 1000)); } return 'tour done'; }
+  let extra = {}; if (c.reset) { closeCard(); ring = null; pins = []; flagged = null; setPins(); setSea(0); setMountains(1); setTall(1); playYears(null); setYear(NOW); setColor(''); setLayers(START); c = { lat: 20, lng: 10, km: 19000, tilt: 0, turn: 0, ...c }; }
   if (c.safe !== undefined && !!c.safe !== safe) { if (!c.safe && !key) say('The sharper pictures need your free Cesium key. Paste it under Settings.'); else { safe = !!c.safe; store.set('safe', safe ? '1' : '0'); await sources(); } }
-  if (c.layers) setLayers(c.layers); if (c.clean !== undefined) { document.body.classList.toggle('clean', !!c.clean); $('clean').textContent = c.clean ? 'Show panels' : 'Hide panels'; } if (c.hide) $('card').hidden = true; if (c.say) say(c.say, c.sayFor); let f = null;
-  if (c.go) { const slow = setTimeout(() => say(`Looking for ${c.go}`), 400); f = await find(c.go).finally(() => { clearTimeout(slow); if ($('say').textContent.startsWith('Looking for ')) say(''); }); if (f) flag(f); if (!f) { say(`I could not find "${c.go}".`); return 'not found'; } if (c.show !== false) show(f); } if (c.lat != null || f) await fly({ ...f, ...Object.fromEntries(['lat', 'lng', 'km', 'tilt', 'turn', 'secs'].filter(k => Number.isFinite(c[k])).map(k => [k, c[k]])) }); else if (c.km || c.tilt != null || c.turn != null) { const w = look(); await fly({ lat: w.lat, lng: w.lng, km: c.km ?? w.km, tilt: c.tilt ?? camera.pitch / RAD + 90, turn: c.turn ?? camera.heading / RAD, secs: c.secs }); }
-  if (c.orbit === true) startOrbit(); else if (c.orbit === false) stopOrbit(); return state();
+  if (c.layers) setLayers(c.layers); if (c.only) setLayers({ height: false, lights: false, people: false, density: false, ...Object.fromEntries([].concat(c.only).map(k => [k, true])) }); if (c.sea != null) setSea(fin(c.sea, -130, 70) ?? 0); if (c.mountains != null) setMountains(fin(c.mountains, 0, 10) ?? 1); if (fin(c.towers, .2, 4) != null) setTall(fin(c.towers, .2, 4));
+  if (fin(c.year, Y0, Y1) != null) { playYears(null); setYear(fin(c.year, Y0, Y1)); } if (c.play != null) playYears(c.play && { from: fin(c.play.from, Y0, Y1) ?? Y0, to: fin(c.play.to, Y0, Y1) ?? NOW, secs: fin(c.play.secs, 2, 60) ?? 12 }); if (c.color !== undefined) setColor(c.color || '');
+  if (c.clear) { ring = null; pins = []; flagged = null; setPins(); closeCard(); overlays(); } if (Array.isArray(c.pins)) { pins = c.pins.slice(0, 40).filter(p => fin(p.lat, -90, 90) != null && fin(p.lng, -180, 180) != null).map(p => ({ t: String(p.name || '').slice(0, 60), k: 'pin', lat: +p.lat, lng: +p.lng })); setPins(); }
+  if (c.circle && fin(c.circle.km, 1, 20000)) { const o = { lat: +c.circle.lat, lng: +c.circle.lng, km: +c.circle.km }; ring = ringAround(o); overlays(); await loadCells().catch(() => 0); extra = { inside_circle: Math.round(peopleNear(o.lat, o.lng, o.km)) }; }
+  if (c.clean !== undefined) setClean(!!c.clean); if (c.hide) closeCard(); if (c.say) say(c.say, c.sayFor); if (c.camera) { const i = D.cams.findIndex(a => plain(a[0]).includes(plain(c.camera))); if (i < 0) extra.camera = 'none called that'; else showCam(i); }
+  let f = null; if (c.go) { const slow = setTimeout(() => say(`Looking for ${c.go}`), 400); f = await find(c.go).finally(() => { clearTimeout(slow); if ($('say').textContent.startsWith('Looking for ')) say(''); }); if (!f) { say(`I could not find "${c.go}".`); return 'not found'; } flag(f); if (c.show !== false && !c.hide) show(f).catch(e => { console.warn(e); say('The numbers for that place did not load.'); }); }
+  if (typeof c.show === 'string' && c.show !== c.go) { const o = await find(c.show); if (o) await show(o); else extra.show = 'no card for ' + c.show; }
+  if (c.lat != null || f) await fly({ ...f, ...Object.fromEntries(['lat', 'lng', 'km', 'tilt', 'turn', 'secs'].filter(k => Number.isFinite(c[k])).map(k => [k, c[k]])) }); else if (c.km || c.tilt != null || c.turn != null) { const w = look(); await fly({ lat: w.lat, lng: w.lng, km: c.km ?? w.km, tilt: c.tilt ?? camera.pitch / RAD + 90, turn: c.turn ?? camera.heading / RAD, secs: c.secs }); }
+  if (c.orbit === true) startOrbit(); else if (c.orbit === false) stopOrbit(); return { ...state(), ...extra };
 }
-const state = () => ({ ...Object.fromEntries(Object.entries(look()).map(([k, v]) => [k, +v.toFixed(5)])), tilt: Math.round(camera.pitch / RAD + 90), turn: Math.round(camera.heading / RAD), safe, key: !!key, layers: { ...L }, loading: globe.tilesLoaded ? 0 : 1, buildings: [...built.values()].filter(v => v && v !== 'busy').length });
-window.worldmap = { run, state };
-// names may draw over the ground only as far as you can really see, so distant countries don't show through it
-let nameReach = 0; function reach(km) { const d = km < 250 ? 3e4 : Math.min(5e6, 2 ** Math.ceil(Math.log2(km * 2500))); if (d === nameReach || !names?.length) return; nameReach = d; for (let i = 0; i < names.length; i++) names.get(i).disableDepthTestDistance = d; }
-let told = ''; function tell() { reach(where.km); tint(where.km); const w = where, s = `#${w.lat.toFixed(5)},${w.lng.toFixed(5)},${w.km.toFixed(w.km < 10 ? 2 : 0)},${Math.round(camera.pitch / RAD + 90)},${Math.round(camera.heading / RAD)}`; $('scale').textContent = w.km < 1 ? `${num(w.km * 1000)} m away` : `${w.km < 10 ? w.km.toFixed(1) : num(w.km)} km away`; if (s !== told) { told = s; history.replaceState(null, '', s); } }
+const state = () => ({ ...Object.fromEntries(Object.entries(look()).map(([k, v]) => [k, +v.toFixed(5)])), tilt: Math.round(camera.pitch / RAD + 90), turn: Math.round(camera.heading / RAD), year: Math.round(time.year), color, sea, mountains, towers: tall, card: cardOpen(), safe, key: !!key, layers: { ...L }, loading: globe.tilesLoaded ? 0 : 1, buildings: [...built.values()].filter(v => v && v !== 'busy').length });
+window.worldmap = { run, state, ask: q => ask(q) };
+let told = ''; function tell() { tint(where.km); const w = where, s = `#${w.lat.toFixed(5)},${w.lng.toFixed(5)},${w.km.toFixed(w.km < 10 ? 2 : 0)},${Math.round(camera.pitch / RAD + 90)},${Math.round(camera.heading / RAD)}`; $('scale').textContent = w.km < 1 ? `${num(w.km * 1000)} m away` : `${w.km < 10 ? w.km.toFixed(1) : num(w.km)} km away`; if (s !== told) { told = s; history.replaceState(null, '', s); } }
+
+/* ---------- 10b plain questions in the search box, answered from the map's own numbers ---------- */
+const WORDS = [['people|population|crowds?|towers?', 'people'], ['density|glow', 'density'], ['heights?|elevation|topography', 'height'], ['city lights|lights|night', 'lights'], ['photos?|satellite', 'photo'], ['streets?|roads?', 'streets'], ['buildings?', 'buildings'], ['landmarks?', 'sights'], ['cameras?', 'cams'], ['charts?', 'charts'], ['lines|borders', 'lines'], ['names|labels', 'names'], ['counties|county lines', 'counties'], ['city limits', 'cityborders'], ['peaks?', 'peaknames']];
+const TOPICS = [['household income', 'income'], ['income|rich(est)?|money|wealth(iest|y)?|earn', 'earn'], ['life expectancy|live (the )?longest|lifespan', 'life'], ['poor(est)?|poverty', 'poorest'], ['children per|births?|fertility|babies per', 'children'], ['infants?|babies', 'infants'], ['kids|young(est)?', 'kids'], ['old(est)?|elder(s|ly)?|seniors?', 'elders'], ['urban|live in cities', 'cities'], ['jobless|unemploy(ed|ment)|out of work', 'jobless'], ['internet|online', 'online'], ['electric(ity)?|power', 'electric'], ['clean water|water', 'water'], ['forests?|trees', 'forest'], ['carbon|co2|pollution', 'carbon'], ['growth|growing|grew', 'growth'], ['crowd(ed|ing)|dens(e|est|ity)|packed', 'crowding'], ['home (value|price)s?|house prices?', 'home'], ['rent', 'rent'], ['own(ers?|ership)?', 'own'], ['median age|middle age|age', 'age'], ['college|educated|education|degrees?', 'college'], ['commutes?', 'commute'], ['immigrants?|born (outside|abroad)', 'abroad'], ['(homes|houses) built', 'built']];
+const has = (q, w) => new RegExp(`\\b(${w})\\b`).test(q);
+async function peopleIn(q, y) { // how many people lived somewhere in a year, as far as the data goes
+  const f = await find(q); if (!f) return null; const between = h => { const i = h.findIndex(a => a[0] >= y); if (i < 0 || y < h[0][0]) return null; const [b, v] = h[i], [a, u] = h[Math.max(0, i - 1)]; return b === a ? v : mix(u, v, (y - a) / (b - a)); }; let v = null, name = f.name;
+  if (f.country) v = f.country.hist && between(f.country.hist); else if (f.city) { v = y >= Y0 && y <= Y1 ? inYear(f.city.now, y) : null; name += ', counting everyone within 40 km,'; } else if (f.usState) { await loadCensus(); v = US.st[f.usState].hist?.[y - 2000]; } else if (f.us) { await (f.us.county ? loadCensus() : loadState(f.us.st)); v = (f.us.county ? US.counties : US.places[f.us.st]).find(a => a.name === f.us.name && a.st === f.us.st)?.hist?.[y - 2000]; }
+  else if (f.region) { await loadWR(); const i = WR.all.find(i => plain(i.name) === plain(f.name) && Math.abs(i.lat - f.lat) < 3); v = i && y >= Y0 && y <= Y1 ? inYear(i.five, y) : null; } return [name, v];
+}
+let asked = 0;
+async function ask(text) {
+  const mine = ++asked;
+  const A = $('answer'), n = plain(text), y = +(/\b(19[789]\d|20[0-3]\d)\b/.exec(n)?.[1] || 0), tell = t => { A.textContent = t; }, state = Object.entries(STATES).find(([, s]) => has(n, plain(s[1]))); tell('');
+  if (/^(start over|reset|whole world)$/.test(n)) return run({ reset: true }); if (/^(stop|pause)\b/.test(n)) { playYears(null); stopOrbit(); touring++; return; } if (/\bplay\b.*\byears?\b|\bover time\b|\bthrough the years\b/.test(n)) return run({ play: { from: Y0, to: NOW, secs: 12 } });
+  const topic = TOPICS.find(([w]) => has(n, w))?.[1], many = /\b(top|most|least|rank|biggest|largest|highest|lowest|longest|poorest|richest|oldest|youngest|which|where)\b/.test(n) && /\b(countr(y|ies)|count(y|ies)|cit(y|ies)|towns?|places?)\b/.test(n);
+  if (many) { // "top 10 countries by income", "poorest counties in Texas"
+    const kind = /\bcount(y|ies)\b/.test(n) ? 'county' : /\b(cit(y|ies)|towns?)\b/.test(n) && !/countr/.test(n) ? 'city' : 'country', swap = { earn: 'income', poorest: 'poverty', kids: 'age', elders: 'age' }, by = kind === 'country' ? { growth: 'growing', crowding: 'density' }[topic] || topic || (/\b(area|size)\b/.test(n) ? 'area' : /\b(high|height|mountain)/.test(n) ? 'height' : 'people') : swap[topic] || topic || 'people', lowest = /\b(lowest|least|smallest|cheapest|fewest)\b/.test(n) || kind !== 'country' && topic === 'kids', limit = +(/\btop (\d+)\b/.exec(n)?.[1] || 10);
+    if (kind === 'city' && !state) { if (topic && topic !== 'people') { tell('Name a US state too, like "richest cities in Texas".'); return; } tell('Biggest cities, people within 40 km of the center, 2025\n' + D.big.slice(0, clamp(limit, 1, 25)).map((c, i) => `${i + 1}. ${c.name}, ${short(c.now[10])}`).join('\n')); return run({ reset: false, layers: { people: true, split: false }, km: 19000 }); }
+    const l = await rank({ by, kind, state: state?.[0], lowest, limit }).catch(() => null); if (l) { tell(`${l.title}${kind === 'country' ? '' : `, ${kind === 'city' ? 'cities' : 'counties'}${state ? ' in ' + state[1][1] : ''}`}, ${lowest ? 'lowest' : 'highest'} first\n` + l.rows.map((r, i) => `${i + 1}. ${r[0]}, ${r[1]}`).join('\n')); const paint = { density: 'crowding', growing: 'growth' }[by] || by; if (shades(paint)) setColor(paint); return run(state ? { go: state[1][1], show: false } : kind === 'county' ? { lat: 38.5, lng: -97, km: 4600, tilt: 0 } : { km: 19000, tilt: 0 }); }
+  }
+  if (/^(color|colour|show|paint|map)\b/.test(n) && topic && !/^show (me )?(the )?(people|density|height)/.test(n)) { if (/\bcolou?r|paint|by\b/.test(n) || !WORDS.some(([w]) => has(n, w))) { const us = state || /\b(us|usa|america|counties|texas)\b/.test(n), k = us && { earn: 'income', poorest: 'poverty' }[topic] || topic; setColor(k); if (state) run({ go: state[1][1], show: false }); else if (!shades(k).world) run({ lat: 38.5, lng: -97, km: 4600, tilt: 0 }); return; } }
+  const turn = /^(show|turn on|switch on|bring back|add)\b/.test(n) ? true : /^(hide|turn off|switch off|remove)\b/.test(n) ? false : null, what = turn !== null && WORDS.find(([w]) => has(n, w)); if (what && n.split(' ').length < 7) { setLayers({ [what[1]]: turn }); if (y) run({ year: y }); return; } if (turn === false && /colou?r/.test(n)) return setColor('');
+  if (y && n.replace(/\b(19|20)\d\d\b/, '').replace(/\b(show|me|the|year|in|go|to|people|world)\b/g, '').trim() === '') return run({ year: y, layers: { people: true } }); const sm = /\bsea\b.*?(\d+) ?(m|meters?|ft|feet)?\b(.*)/.exec(n); if (sm) return run({ sea: (/lower|down|below/.test(n) ? -1 : 1) * sm[1] * (/^f/.test(sm[2] || '') ? .3048 : 1) }); if (/ice age/.test(n)) return run({ sea: -120, layers: { height: true } });
+  // "how many people live in Japan", "population of Waco in 1990", "take me to Petra"
+  const place = text.trim().replace(/[?!.]+$/, '').replace(/^(please |can you |could you |hey |ether,? )+/i, '').replace(/^(how many people (live|lived|are|were) (in|there in)|how (big|large|crowded|populated) (is|was)|what('s| is| was) the population (of|in)|population (of|in)|tell me about|take me to|go to|fly to|zoom (in )?(to|on|in on)|show me|show|where is|where's|find|what is|open)\s+/i, '').replace(/\s+(in|during|by)?\s*(19|20)\d\d$/i, '').replace(/^the /i, '');
+  if (y) peopleIn(place, y).then(v => { if (v !== null && mine === asked) tell(v[1] ? `${v[0]} had about ${short(v[1])} people in ${y}${y > NOW ? ' (forecast)' : ''}.` : `I don't have a count for ${v[0]} in ${y}. The towers show ${y}.`); }).catch(e => console.warn(e));
+  const r = await run({ go: place, ...(y ? { year: y } : {}) }); if (r === 'not found') { say(''); if (mine === asked) tell(`I could not find "${place}". I know places, years and the map's own numbers: try "Petra", "population of Japan in 1990", "top 10 countries by income" or "color by life expectancy". For bigger questions, ask me in our chat.`); }
+}
+{ const R = window.SpeechRecognition || window.webkitSpeechRecognition, m = $('mic'); if (R) { m.hidden = false; let on = null; m.onclick = () => { if (on) return on.stop(); const r = on = new R(); r.lang = 'en-US'; r.interimResults = true; let t = ''; m.classList.add('on'); m.textContent = 'Done'; r.onresult = e => { t = [...e.results].map(a => a[0].transcript).join(' '); $('q').value = t; }; r.onerror = e => { if (e.error !== 'aborted' && e.error !== 'no-speech') say('The microphone is not available here. You can type instead.'); }; r.onend = () => { on = null; m.classList.remove('on'); m.textContent = 'Talk'; if (t) { $('q').value = ''; ask(t); } }; r.start(); }; } }
 
 /* ---------- 11 buttons ---------- */
-for (const k in NAMES) { const b = el('button', '', NAMES[k]); b.type = 'button'; b.dataset.k = k; b.onclick = () => setLayers({ [k]: !L[k] }); $('layers').append(b); } marks();
-$('ask').onsubmit = e => { e.preventDefault(); const q = $('q').value.trim(); if (q) run({ go: q }); $('q').blur(); if (innerWidth < 760) $('side').classList.add('shut'); };
-$('safe').onclick = () => run({ safe: !safe }); $('in').onclick = () => zoomBy(.5); $('out').onclick = () => zoomBy(2); $('orbit').onclick = () => orbit ? stopOrbit() : startOrbit(); $('clean').onclick = () => { const on = document.body.classList.toggle('clean'); $('clean').textContent = on ? 'Show panels' : 'Hide panels'; };
+const button = (box, text, fn) => { const b = el('button', '', text); b.type = 'button'; b.onclick = fn; $(box).append(b); return b; };
+for (const box in NAMES) for (const k in NAMES[box]) button(box, NAMES[box][k], () => { setLayers({ [k]: !L[k] }); if (k === 'cityborders' && L[k] && where.km > 300) say('Zoom in on a US city to see its limits.'); }).dataset.k = k; marks();
+$('together').onclick = () => setLayers({ people: true, split: false }); $('apart').onclick = () => { setLayers({ people: true, split: true }); if (where.km > 3950) say('Zoom in to see cities split up.'); }; $('bare').onclick = () => { const any = [...LINES, ...LABELS].some(k => L[k]); setLayers({ lines: !any, names: !any }); };
+$('ex').oninput = e => setMountains(+e.target.value); $('sea').oninput = e => setSea(+e.target.value); $('tall').oninput = e => setTall(+e.target.value); $('year').oninput = e => { const y = +e.target.value; playYears(null); if (!L.people) setLayers({ people: true }); setYear(y); }; $('play').onclick = () => playYears(playing ? null : { from: Y0, to: NOW, secs: 12 }); setMountains(1); setSea(0); setTall(1); setYear(NOW);
+$('paint').append(new Option('Nothing', '')); for (const [t, o, q] of [['Whole world, by region', MEASURE, m => m.world], ['Every country', NATION, () => 1], ['US cities and counties', MEASURE, m => !m.world]]) { const g = el('optgroup'); g.label = t; for (const k in o) if (q(o[k])) g.append(new Option(o[k].t, k)); $('paint').append(g); }
+$('paint').onchange = e => { setColor(e.target.value); const w = where; if (color && !shades(color).world && !(w.km < 6400 && w.lng < -60 && w.lng > -170 && w.lat > 15)) run({ go: 'Texas' }); };
+button('views', 'Egypt and the Nile', () => run({ go: 'Egypt', layers: { people: true, split: true }, km: 1500, tilt: 42 })); button('views', 'Texas', () => run({ go: 'Texas', layers: { people: true } })); button('views', 'Georgetown', () => run({ go: 'Georgetown, Texas' })); button('views', 'Pyramids of Giza', () => run({ go: 'Giza' }));
+button('views', 'Himalaya', () => run({ go: 'Himalaya', hide: true, layers: { height: true, people: false }, mountains: 2 })); button('views', 'Half of humanity', () => { run({ clear: true, year: 2025, lat: 29, lng: 101, km: 15000, tilt: 0, circle: { lat: 29, lng: 101, km: 3417 }, layers: { people: true } }); say('About half of everyone alive lives inside this circle, 3,400 km from the middle to the edge.', 10); });
+button('views', 'Ice age coasts', () => { run({ hide: true, sea: -120, lat: 53, lng: 2, km: 2600, tilt: 20, layers: { height: true, people: false } }); say('Sea 120 m lower. Britain is joined to Europe by land now under the North Sea.', 10); }); button('views', 'Whole world, start over', () => run({ reset: true }));
+const narrow = matchMedia('(max-width:760px)'), putBar = () => { if (narrow.matches) $('side').insertBefore($('bar'), $('more')); else $('side').after($('bar')); }; narrow.onchange = putBar; putBar();
+$('ask').onsubmit = e => { e.preventDefault(); const q = $('q').value.trim(); if (q) ask(q); $('q').blur(); if (innerWidth < 760) $('side').classList.add('shut'); };
+$('safe').onclick = () => run({ safe: !safe }); $('in').onclick = () => zoomBy(.5); $('out').onclick = () => zoomBy(2); $('orbit').onclick = () => orbit ? stopOrbit() : startOrbit(); $('clean').onclick = () => setClean(!document.body.classList.contains('clean')); addEventListener('keydown', e => { if (e.key === 'Escape') { setClean(false); closeCard(); } });
 $('tilt').onclick = () => { const w = look(), t = camera.pitch / RAD + 90; fly({ ...w, tilt: t < 20 ? 45 : t < 55 ? 68 : 0, turn: camera.heading / RAD, secs: 1.2 }); }; $('north').onclick = () => { const w = look(); fly({ ...w, tilt: camera.pitch / RAD + 90, turn: 0, secs: 1 }); };
 $('more').onclick = () => { const s = $('side').classList.toggle('shut'); $('more').setAttribute('aria-expanded', !s); }; $('cams').onchange = e => { if (e.target.value !== '') showCam(+e.target.value); e.target.value = ''; };
 { const a = el('optgroup'), b = el('optgroup'); a.label = 'Ancient sites'; b.label = 'Cities and nature'; for (const [k, s] of Object.entries(SPOTS).sort((x, y) => x[1][5].localeCompare(y[1][5]))) (CITIES.includes(k) ? b : a).append(new Option(s[5], k)); $('spots').append(a, b); } $('spots').onchange = e => { if (e.target.value) run({ go: e.target.value }); e.target.value = ''; };
 const keyed = () => { $('keystate').textContent = key ? 'Your Cesium key is saved in this browser only.' : 'Optional. A free Cesium key adds sharper photos worldwide and Google 3D cities.'; $('forget').hidden = !key; }; keyed();
 $('keyform').onsubmit = e => { e.preventDefault(); const v = $('key').value.trim(); if (!v) return; key = v; store.set('ion', v); $('key').value = ''; C.Ion.defaultAccessToken = v; safe = false; store.set('safe', '0'); keyed(); sources(); }; $('forget').onclick = () => { key = ''; store.set('ion', null); C.Ion.defaultAccessToken = ''; safe = true; L.google = false; if (google) { scene.primitives.remove(google); google = null; } keyed(); sources(); };
-new C.ScreenSpaceEventHandler(scene.canvas).setInputAction(() => stopOrbit(), C.ScreenSpaceEventType.LEFT_DOWN); scene.canvas.addEventListener('wheel', stopOrbit, { passive: true }); scene.canvas.addEventListener('pointerdown', () => { touring++; });
+const hand = new C.ScreenSpaceEventHandler(scene.canvas); hand.setInputAction(() => stopOrbit(), C.ScreenSpaceEventType.LEFT_DOWN);
+hand.setInputAction(({ position: { x, y } }) => { // a name first, then the ground under the finger
+  const m = names.boxes.find(b => Math.abs(b[0] - x) < b[2] + 3 && Math.abs(b[1] - y) < b[3] + 6)?.[4], oops = e => { console.warn(e); say('The numbers for that place did not load.'); }; if (m?.cam) return showCam(D.cams.indexOf(m.cam), false); if (m?.us) return showUS(m.us); if (m?.ref) return showRef(m.ref).catch(oops); if (m?.town) return showTown({ name: m.t, pop: m.town[4], where: m.town[5] }); if (m?.country) return showCountry(m.country);
+  if (m?.city?.now) return showCity(m.city); if (m?.state) { const us = /^United States/.test(m.state[4]) && Object.entries(STATES).find(([, a]) => a[1] === m.t); return show(us ? { usState: us[0] } : { region: m.state, name: m.t, lat: m.lat, lng: m.lng }).catch(oops); } if (m && !m.city || where.km < 3 || googleOn()) return;
+  const r = camera.getPickRay(new C.Cartesian2(x, y)), p = r && globe.pick(r, scene) || camera.pickEllipsoid(new C.Cartesian2(x, y)); if (!p) { closeCard(); return; } const q = C.Cartographic.fromCartesian(p); q.height = mountains ? q.height / mountains : 0; loadRelief().catch(() => 0).then(async () => { const lat = q.latitude / RAD, lng = q.longitude / RAD, [tx, ty] = merc(clamp(lat, -85, 85), lng, 8), a = await heights(8, tx | 0, ty | 0).catch(() => null), h = q.height > 1 || !a ? q.height : a[Math.min(255, ty % 1 * 256 | 0) * 256 + Math.min(255, tx % 1 * 256 | 0)]; return tapped({ lat, lng, h }, where.km, L.people); }).catch(oops);
+}, C.ScreenSpaceEventType.LEFT_CLICK); scene.canvas.addEventListener('wheel', stopOrbit, { passive: true }); scene.canvas.addEventListener('pointerdown', () => { touring++; });
 addEventListener('hashchange', () => { if (location.hash !== told) fromHash(); });
 function fromHash() { const a = decodeURIComponent(location.hash.slice(1)); if (!a) return false; const v = a.split(',').map(Number); if (v.length >= 2 && v.every(Number.isFinite)) { fly({ lat: v[0], lng: v[1], km: v[2] || 3, tilt: v[3] ?? 50, turn: v[4] || 0, secs: 0 }); return true; } run({ go: a }); return true; }
 

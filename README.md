@@ -11,9 +11,12 @@ A 3D globe you can zoom from space down to street level, with street names, 3D b
 - Site photos: modified Copernicus Sentinel-2 data
 - Heights: [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/)
 - Numbers: World Bank, European Commission GHS-POP, US Census Bureau
+- Density glow: Kontur Population, November 2023 (CC BY)
+- City lights: NASA and NOAA, 2012
+- State and province borders and names: Natural Earth
 - Town names: [GeoNames](https://www.geonames.org) (CC BY 4.0), through [all-the-cities](https://github.com/zeke/all-the-cities)
 
 ## Changing it
 
-The page's code is `source/src/app.js`. In `source`, run `npm install`, then
+The page's code is in `source/src`, starting from `app.js`. In `source`, run `npm install`, then
 `npx esbuild src/app.js --bundle --minify --outfile=../app.js`.

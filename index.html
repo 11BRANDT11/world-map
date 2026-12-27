@@ -69,28 +69,45 @@ body.clean #tools{opacity:.35}
 
 #globe{position:fixed;inset:0}#globe #signs{position:absolute;inset:0;pointer-events:none}#globe .cesium-viewer,#globe .cesium-viewer-cesiumWidgetContainer,#globe .cesium-widget,#globe canvas{width:100%;height:100%}.cesium-viewer-bottom{display:none}
 #credits{position:fixed;left:352px;width:max-content;max-width:calc(100% - 366px);bottom:8px;box-sizing:border-box;padding:3px 9px;border-radius:8px;background:rgba(18,12,22,.72);font-size:13px;text-shadow:0 0 3px #000,0 0 5px #000;color:#fff}#credits .cesium-widget-credits{position:static}#credits a{color:#fff}#credits .cesium-credit-expand-link{color:#fff}
-#tools{bottom:64px}#say{bottom:124px}#side{max-height:calc(100% - 28px)}#scale{position:fixed;right:14px;bottom:116px;background:#0d0a10cc;border-radius:6px;padding:3px 10px;font-size:15px}#busy{position:fixed;left:352px;bottom:64px;background:#0d0a10cc;border-radius:6px;padding:3px 10px;font-size:15px}
+#bar{bottom:58px}#tools{bottom:146px}#say{bottom:206px}#legend{bottom:146px}#side{max-height:calc(100% - 28px)}#scale{position:fixed;right:14px;bottom:198px;background:#0d0a10cc;border-radius:6px;padding:3px 10px;font-size:15px}#busy{position:fixed;left:352px;top:14px;background:#0d0a10cc;border-radius:6px;padding:3px 10px;font-size:15px}
 #safe{width:100%}#keyform{display:flex;gap:6px}#keyform input{flex:1;min-height:44px;font-size:16px;background:#0f0b13;border:1px solid var(--line);border-radius:8px;padding:0 10px}summary{cursor:pointer;min-height:44px;display:flex;align-items:center;font-weight:700}
-#card{max-height:calc(100% - 190px)}body.clean #scale,body.clean #busy{display:none}body.clean #credits{left:14px}
-@media(max-width:760px){#credits{left:10px;max-width:calc(100% - 20px);bottom:132px;font-size:12px}#scale{bottom:auto;top:66px;right:10px}#busy{left:10px;top:66px;bottom:auto}#tools{bottom:auto}#say{top:104px;bottom:auto}body.clean #credits{bottom:8px}#card:not([hidden])~#scale,#card:not([hidden])~#busy{display:none}}
+#card{max-height:calc(100% - 262px)}body.clean #tools{bottom:46px}body.clean #scale,body.clean #busy{display:none}body.clean #credits{left:14px}
+@media(max-width:760px){#credits{left:10px;max-width:calc(100% - 20px);bottom:190px;font-size:12px}#card{max-height:37%}#legend{bottom:auto}body.clean #tools{bottom:auto}#answer{max-height:22vh}#scale{bottom:auto;top:66px;right:10px}#busy{left:10px;top:66px;bottom:auto}#tools{bottom:auto}#say{top:104px;bottom:auto}body.clean #credits{bottom:8px}#card:not([hidden])~#scale,#card:not([hidden])~#busy{display:none}}
 </style>
 </head>
 <body>
 <div id="globe"></div>
 <section class="panel shut" id="side" aria-label="Map controls">
  <h1>Street-level world</h1>
- <form id="ask"><input id="q" aria-label="Name a place" placeholder="Name a place" autocomplete="off"><button id="go">Go</button></form>
+ <form id="ask"><input id="q" aria-label="Name a place or ask" placeholder="Name a place, or ask" autocomplete="off"><button type="button" id="mic" hidden aria-label="Talk">Talk</button><button id="go">Go</button></form>
+ <div id="answer" aria-live="polite"></div>
  <button id="more" type="button" aria-expanded="false" aria-controls="body">Layers and places</button>
  <div class="body" id="body">
-  <h3>Pictures</h3><button type="button" id="safe">Safe for videos</button><p class="note" id="mode"></p>
   <h3>Layers</h3><div class="grid" id="layers"></div>
+  <label class="s" for="paint"><span>Color the map by</span></label><select id="paint"></select>
+  <h3>People towers show</h3><div class="grid"><button type="button" id="together">Whole cities</button><button type="button" id="apart">Split up</button></div>
+  <p class="note">Whole cities: one tower per city, good for comparing. Split up: a tower for every 3 km square, to see where in a city people live.</p>
+  <h3>Lines</h3><div class="grid" id="lines"></div>
+  <h3>Names</h3><div class="grid" id="labels"></div>
+  <button type="button" id="bare" style="width:100%;margin-top:6px">Hide all lines and names</button>
+  <p class="note">Tap a country, state, county or city to open its numbers.</p>
+  <label class="s"><span>Mountain height <b id="exv"></b></span><input type="range" id="ex" min="0" max="10" step="0.5" value="1"></label>
+  <label class="s"><span>Sea level <b id="seav"></b></span><input type="range" id="sea" min="-130" max="70" step="1" value="0"></label>
+  <h3>Go to</h3><div class="grid" id="views"></div>
   <label class="s" for="spots"><span>Places to explore</span></label><select id="spots"><option value="">Pick a place</option></select>
   <label class="s" for="cams"><span>Public cameras</span></label><select id="cams"></select>
+  <h3>Pictures</h3><button type="button" id="safe">Safe for videos</button><p class="note" id="mode"></p>
   <details><summary>Settings</summary><p class="note" id="keystate" style="margin-top:0"></p><form id="keyform" style="margin-top:8px"><input id="key" type="password" aria-label="Cesium key" placeholder="Cesium key" autocomplete="off"><button>Save</button></form><button type="button" id="forget" style="margin-top:6px" hidden>Remove the key</button></details>
-  <details class="note"><summary>Where this comes from</summary><p>Photos: Sentinel-2 cloudless 2016 by EOX (10 m per dot, CC BY 4.0) and the U.S. Geological Survey (public domain). Streets, borders and buildings: OpenStreetMap through OpenFreeMap. Many building heights are guesses where nobody has mapped them. Heights: Terrain Tiles on AWS. Numbers: World Bank, US Census Bureau, European Commission GHS-POP. Town names: GeoNames (CC BY 4.0). Globe: CesiumJS. With a key: photos, ground and 3D cities from Cesium ion and Google.</p></details>
+  <details class="note"><summary>Where this comes from</summary><p>Photos: Sentinel-2 cloudless 2016 by EOX (10 m per dot, CC BY 4.0) and the U.S. Geological Survey (public domain). Streets, borders and buildings: OpenStreetMap through OpenFreeMap. Many building heights are guesses where nobody has mapped them. Heights: Terrain Tiles on AWS. People towers: European Commission GHS-POP R2023A (CC BY), a model built from censuses and satellite views of buildings, every 5 years from 1975 to 2030. Years between are filled in, and 2025 and 2030 are projections. Each big city gets one tower for everyone within 40 km of its center; everyone else is counted in cells about 45 km wide. Around Luxor the source shows an impossible jump after 2005, so there I use Egypt's own growth rate instead. Density glow: Kontur Population, November 2023 (CC BY). Country numbers: World Bank (CC BY), newest year each country has. States and provinces outside the US: GHS-POP added up inside Natural Earth borders. US cities and counties: US Census Bureau, yearly estimates 2000 to 2025 and the 2020 to 2024 American Community Survey. City lights: NASA and NOAA, 2012. Some borders are disputed. Sea level moves water over today's land; it leaves out ice sheets and land that has sunk or risen. Town names: GeoNames (CC BY 4.0). Globe: CesiumJS. With a key: photos, ground and 3D cities from Cesium ion and Google.</p></details>
  </div>
 </section>
 <section class="panel" id="card" hidden aria-live="polite"></section>
+<div class="panel" id="bar" role="group" aria-label="Year and tower height">
+ <button type="button" id="play">Play years</button>
+ <label class="s"><span>Year <b id="yearv"></b></span><input type="range" id="year" min="1975" max="2030" step="1" value="2025"></label>
+ <label class="s"><span>Towers <b id="tallv"></b></span><input type="range" id="tall" min="0.2" max="4" step="0.1" value="1"></label>
+</div>
+<div class="panel" id="legend" hidden></div><div id="when" hidden></div>
 <div id="scale"></div><div id="busy" hidden>Loading detail</div>
 <div id="tools"><button type="button" id="in" aria-label="Zoom in">+</button><button type="button" id="out" aria-label="Zoom out">−</button><button type="button" id="tilt">Tilt</button><button type="button" id="north">North up</button><button type="button" id="orbit" aria-pressed="false">Circle around</button><button type="button" id="clean">Hide panels</button></div>
 <div id="credits"></div><div id="say" role="status" hidden></div>
