@@ -10,6 +10,7 @@ A 3D globe you can zoom from space down to street level, with street names, 3D b
 - US photos: U.S. Geological Survey
 - Site photos: modified Copernicus Sentinel-2 data
 - Heights: [Terrain Tiles on AWS](https://registry.opendata.aws/terrain-tiles/)
+- Economy, trade goods, trade partners, languages and religions: CIA World Factbook, final edition (public domain), through [factbook.json](https://github.com/factbook/factbook.json), and the World Bank (CC BY 4.0)
 - Numbers: World Bank, European Commission GHS-POP, US Census Bureau
 - Density glow: Kontur Population, November 2023 (CC BY)
 - City lights: NASA and NOAA, 2012
